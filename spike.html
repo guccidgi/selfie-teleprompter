@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101416">
+<title>自拍錄影測試</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :root { color-scheme: dark; font: 17px/1.5 system-ui, sans-serif; background: #101416; color: #f5f8fa; }
+  body { margin: 0; padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+  main { max-width: 600px; margin: auto; }
+  header, .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 1.55rem; }
+  h2 { font-size: 1.2rem; }
+  header span { color: #8be6cd; font-variant-numeric: tabular-nums; }
+  p, label { color: #bfcad0; }
+  header + p { margin: 8px 0 20px; }
+  label { display: grid; gap: 6px; }
+  .options { display: grid; grid-template-columns: 1.27fr 1fr; gap: 12px; }
+  select, button, a { min-width: 0; min-height: 56px; font: inherit; color: inherit; border: 1px solid #465157; border-radius: 12px; padding: 10px; background: #232b30; }
+  button, a { display: grid; place-items: center; font-weight: 650; cursor: pointer; text-decoration: none; text-align: center; }
+  select, #start, #record { width: 100%; }
+  #start, #record, .actions { margin-top: 12px; }
+  #start, #copy { background: #8be6cd; border-color: transparent; color: #082a24; }
+  #record { background: #ff9f95; color: #320e09; border-color: transparent; }
+  button:disabled, #record:disabled { background: #232b30; color: #9eacb3; border-color: transparent; cursor: default; }
+  #record.live { background: #582426; color: #ffdfda; }
+  #view { margin-top: 20px; border-radius: 16px; background: #070a0c; overflow: hidden; }
+  #empty { min-height: 180px; display: grid; place-content: center; justify-items: center; gap: 10px; color: #a5b3bc; }
+  video { display: block; width: 100%; max-height: 52svh; object-fit: contain; background: #070a0c; }
+  #preview { transform: scaleX(-1); }
+  #status { margin: 10px 0; text-align: center; color: #8be6cd; }
+  #result, section { margin-top: 26px; }
+  #playback { margin-top: 12px; border-radius: 16px; }
+  .actions > * { flex: 1; }
+  #report { margin: 14px 0 0; padding: 16px; background: #192024; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: 1rem/1.65 ui-monospace, monospace; color: #d4dfe5; }
+  #copy { padding-inline: 16px; }
+  #feedback { color: #8be6cd; }
+  #feedback:not(:empty) { margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>自拍錄影測試</h1><span>spike v1</span></header>
+  <p>用 iPhone 前鏡頭試錄 <span id="duration">10</span> 秒，比對預覽和成片的解析度。影片只留在本機。</p>
+  <div class="options">
+    <label>要求解析度
+      <select id="res">
+        <option value="1920x1080">1920 × 1080</option>
+        <option value="3840x2160">3840 × 2160</option>
+        <option value="1280x720">1280 × 720</option>
+      </select>
+    </label>
+    <label>要求位元率
+      <select id="bitrate">
+        <option value="8">8 Mbps</option>
+        <option value="12" selected>12 Mbps</option>
+        <option value="20">20 Mbps</option>
+        <option value="40">40 Mbps</option>
+      </select>
+    </label>
+  </div>
+  <button id="start">開啟前鏡頭與麥克風</button>
+  <div id="view">
+    <div id="empty">
+      <svg width="44" height="44" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+        <path d="M9 15h6l4-6h10l4 6h6q5 0 5 5v15q0 5-5 5H9q-5 0-5-5V20q0-5 5-5Z"/>
+        <circle cx="24" cy="26" r="8"/>
+      </svg>
+      前鏡頭預覽
+    </div>
+    <video id="preview" playsinline muted hidden></video>
+  </div>
+  <button id="record" disabled>開始錄影</button>
+  <p id="status" role="status">請先開啟相機，再開始錄影。</p>
+  <div id="result" hidden>
+    <h2>錄影回放</h2>
+    <video id="playback" playsinline controls preload="auto"></video>
+    <div class="row actions">
+      <a id="save" download>下載影片</a>
+      <button id="share" hidden>分享影片</button>
+    </div>
+  </div>
+  <section>
+    <div class="row"><h2>測試報告</h2><button id="copy">複製報告</button></div>
+    <p id="feedback" role="status"></p>
+    <pre id="report"></pre>
+  </section>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const res = byId('res'), bitrate = byId('bitrate'), start = byId('start'), record = byId('record');
+const preview = byId('preview'), playback = byId('playback'), statusLine = byId('status');
+const report = byId('report'), save = byId('save'), share = byId('share');
+const seconds = Number(new URLSearchParams(location.search).get('seconds')) || 10;
+const duration = Number.isInteger(seconds) && seconds > 0 && seconds <= 60 ? seconds : 10;
+byId('duration').textContent = duration;
+const candidates = [
+  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
+  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'
+];
+let stream, options, file, fields;
+
+function render() {
+  report.textContent = Object.entries(fields).map(([key, value]) => key + ': ' + value).join('\n');
+  byId('feedback').textContent = '';
+}
+
+function configure() {
+  const supported = candidates.map(type => window.MediaRecorder?.isTypeSupported?.(type) ?? false);
+  const mimeType = candidates.find((_, i) => supported[i]);
+  options = { videoBitsPerSecond: Number(bitrate.value) * 1e6 };
+  if (mimeType) options.mimeType = mimeType;
+  fields = {
+    '測試頁版本': document.querySelector('header span').textContent,
+    userAgent: navigator.userAgent,
+    '螢幕尺寸': screen.width + '×' + screen.height,
+    devicePixelRatio: window.devicePixelRatio,
+    wakeLock: 'wakeLock' in navigator,
+    '要求解析度': res.value.replace('x', '×'),
+    '要求 fps': 30,
+    '要求 videoBitsPerSecond': options.videoBitsPerSecond,
+    ...Object.fromEntries(candidates.map((type, i) => [type, supported[i]])),
+    '選用 mimeType': mimeType || '瀏覽器預設'
+  };
+  render();
+}
+
+function measure() {
+  const track = stream.getVideoTracks()[0];
+  const settings = track.getSettings();
+  const caps = track.getCapabilities?.();
+  Object.assign(fields, {
+    '實際 track 寬度': settings.width ?? '未提供',
+    '實際 track 高度': settings.height ?? '未提供',
+    '實際 track fps': settings.frameRate ?? '未提供',
+    '預覽尺寸': preview.videoWidth + '×' + preview.videoHeight,
+    'width 上限': caps?.width?.max ?? '不支援',
+    'height 上限': caps?.height?.max ?? '不支援',
+    'frameRate 上限': caps?.frameRate?.max ?? '不支援'
+  });
+  render();
+}
+
+function errorMessage(message) {
+  statusLine.textContent = fields['錯誤'] = message;
+  render();
+}
+
+function lockControls(busy) {
+  start.disabled = res.disabled = bitrate.disabled = busy;
+  record.disabled = busy || !stream || !window.MediaRecorder;
+}
+
+function resetResult() {
+  playback.pause();
+  playback.onloadedmetadata = playback.onerror = null;
+  if (save.hasAttribute('href')) {
+    URL.revokeObjectURL(save.href);
+    save.removeAttribute('href');
+    playback.removeAttribute('src');
+    playback.load();
+  }
+  byId('result').hidden = share.hidden = true;
+  file = null;
+}
+
+function closeCamera() {
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  preview.srcObject = null;
+  preview.hidden = true;
+  byId('empty').hidden = false;
+  record.disabled = true;
+}
+
+start.onclick = async () => {
+  lockControls(true);
+  closeCamera();
+  resetResult();
+  configure();
+  statusLine.textContent = '正在開啟相機，請允許使用相機和麥克風。';
+  try {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      errorMessage('相機需要安全連線，請用 Safari 開啟 HTTPS 網址。');
+      return;
+    }
+    const [width, height] = res.value.split('x').map(Number);
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: 30 } },
+      audio: true
+    });
+    byId('empty').hidden = true;
+    preview.hidden = false;
+    preview.muted = true;
+    preview.srcObject = stream;
+    await preview.play();
+    measure();
+    start.textContent = '重新開啟前鏡頭';
+    if (!window.MediaRecorder) errorMessage('這個瀏覽器不支援網頁錄影，請更新 Safari。');
+    else statusLine.textContent = '預覽為鏡像，錄影會在 ' + duration + ' 秒後自動停止。';
+  } catch (error) {
+    closeCamera();
+    errorMessage(error.name === 'NotAllowedError'
+      ? '請在 Safari 的網站設定中允許使用相機和麥克風，再重新開啟。'
+      : '無法開啟相機或麥克風，請確認裝置可用後再試一次。');
+  } finally {
+    lockControls(false);
+  }
+};
+
+function showResult(blob, elapsed) {
+  const ext = blob.type.startsWith('video/mp4') ? 'mp4' : 'webm';
+  save.download = 'selfie-test.' + ext;
+  save.href = URL.createObjectURL(blob);
+  file = new File([blob], save.download, { type: blob.type.split(';')[0] });
+  share.hidden = !(navigator.share && navigator.canShare?.({ files: [file] }));
+  fields['blob.type'] = blob.type;
+  fields['檔案大小 (bytes)'] = blob.size;
+  fields['實際秒數'] = elapsed.toFixed(3);
+  fields['平均位元率 (Mbps)'] = (blob.size * 8 / elapsed / 1e6).toFixed(3);
+  render();
+  byId('result').hidden = false;
+  statusLine.textContent = '正在讀取影片尺寸…';
+  const timeout = setTimeout(unavailable, 8000);
+  function finish() {
+    clearTimeout(timeout);
+    playback.onloadedmetadata = playback.onerror = null;
+    lockControls(false);
+  }
+  function unavailable() {
+    errorMessage('無法讀取回放尺寸，仍可下載影片。');
+    finish();
+  }
+  playback.onloadedmetadata = () => {
+    if (!playback.videoWidth || !playback.videoHeight) return unavailable();
+    fields['回放尺寸'] = playback.videoWidth + '×' + playback.videoHeight;
+    render();
+    statusLine.textContent = '錄影完成，可回放影片或複製報告。';
+    finish();
+  };
+  playback.onerror = unavailable;
+  playback.src = save.href;
+  playback.load();
+}
+
+record.onclick = () => {
+  lockControls(true);
+  resetResult();
+  configure();
+  const chunks = [];
+  let countdown, timeout, started, stopped;
+  function cleanup() {
+    clearTimeout(timeout);
+    clearInterval(countdown);
+    record.classList.remove('live');
+    record.textContent = '開始錄影';
+  }
+  function fail() {
+    cleanup();
+    errorMessage('錄影失敗，請降低解析度或位元率後重試。');
+    lockControls(false);
+  }
+  try {
+    measure();
+    const recorder = new MediaRecorder(stream, options);
+    recorder.ondataavailable = event => {
+      if (event.data.size) chunks.push(event.data);
+    };
+    recorder.onerror = () => {
+      recorder.onstop = null;
+      fail();
+    };
+    recorder.onstop = () => {
+      cleanup();
+      if (!chunks.length) return fail();
+      const type = chunks[0].type || recorder.mimeType || options.mimeType;
+      const blob = new Blob(chunks, { type });
+      showResult(blob, ((stopped ?? performance.now()) - started) / 1000);
+    };
+    started = performance.now();
+    recorder.start();
+    record.classList.add('live');
+    statusLine.textContent = '錄影中，請保持螢幕開啟。';
+    function tick() {
+      const left = Math.ceil(duration - (performance.now() - started) / 1000);
+      record.textContent = '剩下 ' + Math.max(0, left) + ' 秒';
+    }
+    tick();
+    countdown = setInterval(tick, 200);
+    timeout = setTimeout(() => {
+      if (recorder.state === 'recording') {
+        stopped = performance.now();
+        recorder.stop();
+      }
+    }, duration * 1000);
+  } catch {
+    fail();
+  }
+};
+
+share.onclick = async () => {
+  try {
+    await navigator.share({ files: [file] });
+  } catch (error) {
+    if (error.name !== 'AbortError') statusLine.textContent = '分享失敗，請改用下載影片。';
+  }
+};
+byId('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(report.textContent);
+    byId('feedback').textContent = '已複製完整報告。';
+  } catch {
+    byId('feedback').textContent = '無法自動複製，請長按下方報告選取文字。';
+  }
+};
+res.onchange = bitrate.onchange = () => {
+  record.disabled = true;
+  statusLine.textContent = '設定已變更，請重新開啟前鏡頭套用。';
+};
+window.addEventListener('pagehide', closeCamera);
+configure();
+</script>
+</body>
+</html>
