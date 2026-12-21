@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" href="./apple-touch-icon.png">
+<title>自拍提詞機</title>
+<style>
+:root {
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  --mint: #72f2c9;
+  --muted: #a8b2ba;
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  font: 16px/1.45 system-ui, sans-serif;
+  color: #fafafa;
+  background: black;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; overflow: hidden; overscroll-behavior: none; touch-action: manipulation }
+html { overscroll-behavior: none }
+h1, h2, p { margin: 0 }
+h1 { font-size: 25px; letter-spacing: .03em }
+h2 { font-size: 20px }
+button, a, input { min-width: 48px; min-height: 48px; font: inherit; cursor: pointer }
+button, a {
+  border: 0; border-radius: 15px; padding: 0 12px; background: #2a3036; color: inherit;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font-weight: 600; text-decoration: none; touch-action: manipulation;
+}
+button:active, a:active { filter: brightness(.8) }
+button:disabled { opacity: .42; cursor: default }
+svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.primary { background: var(--mint); color: #09241e; font-size: 18px; min-height: 58px }
+.row { display: flex; align-items: center; gap: 10px }
+.between { justify-content: space-between }
+.screen { position: fixed; inset: 0; height: 100vh; height: 100dvh; background: #0b0e11 }
+.content {
+  height: 100%; max-width: 620px; margin: auto; display: flex; flex-direction: column;
+  padding: calc(var(--top) + 24px) 20px calc(var(--bottom) + 20px); gap: 20px;
+}
+.brand { width: 44px; border-radius: 13px }
+.editor { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 18px;
+  background: #161a1f; border: 1px solid #2d343b; border-radius: 21px }
+.editor:focus-within { border-color: #72f2c988 }
+.editor label { font-weight: 650; font-size: 17px }
+#count { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums }
+textarea {
+  flex: 1; resize: none; padding: 16px 0; margin-top: 14px; border: 0; border-top: 1px solid #30363b;
+  font: inherit; font-size: 19px; line-height: 1.68; color: white; background: transparent;
+  -webkit-user-select: text; user-select: text; outline: 0; overscroll-behavior: contain;
+}
+textarea::placeholder { color: #939fa8 }
+#local { color: var(--muted); font-size: 14px; gap: 6px }
+#local svg { width: 16px; height: 16px; color: var(--mint) }
+#camera { background: black; overflow: hidden }
+#preview { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block }
+#prompter {
+  position: absolute; inset: 0 0 auto; height: 40%; overflow: hidden; touch-action: none;
+  padding-top: calc(var(--top) + 8px); background: rgba(0,0,0,.5); color: white;
+}
+#window {
+  position: relative; height: 100%; overflow: hidden;
+  -webkit-mask-image: linear-gradient(black 85%, transparent);
+  mask-image: linear-gradient(black 85%, transparent);
+}
+#copy, #empty {
+  position: absolute; top: 30%; left: 8%; width: 84%; line-height: 1.45; font-weight: 600;
+  text-shadow: 0 1px 4px #0009; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+#copy { will-change: transform }
+#empty { color: #ffffffb3; font-size: 22px; text-align: center }
+#countdown, #error {
+  position: absolute; left: 50%; top: 56%; transform: translate(-50%, -50%); text-align: center;
+}
+#countdown { font-size: 104px; font-weight: 700; text-shadow: 0 2px 20px #0009 }
+#error { width: 85%; padding: 18px; background: #26292e; border-radius: 16px }
+#dock {
+  position: absolute; bottom: 0; width: 100%; display: flex; flex-direction: column; align-items: center;
+  padding: 0 12px calc(var(--bottom) + 14px);
+  background: linear-gradient(transparent, #0005);
+}
+#controls {
+  width: 100%; max-width: 490px; display: grid; align-items: center;
+  grid-template-columns: 1fr 1fr 88px 2fr; justify-items: center;
+}
+.tool {
+  background: #090d12a8; border-radius: 16px; min-width: 54px; min-height: 62px; padding: 4px 6px;
+  font-size: 13px; flex-direction: column; gap: 3px;
+}
+#settings { justify-self: end; margin-right: 10% }
+#rec {
+  background: #0003; border-radius: 50%; width: 80px; height: 80px; border: 4px solid white;
+  box-shadow: 0 1px 6px #0004; padding: 0;
+}
+#rec::before { content: ""; background: #ff3946; width: 62px; height: 62px; border-radius: 50%; transition: .2s }
+#rec.stop::before { width: 32px; height: 32px; border-radius: 7px }
+#elapsed, #hint {
+  border-radius: 24px; padding: 6px 13px; font-variant-numeric: tabular-nums;
+  font-weight: 600; background: #080a0ee6; margin-bottom: 10px;
+}
+#hint { font-size: 14px; background: #090d12a8 }
+#prompter[aria-pressed=true] ~ #dock #elapsed::after { content: " · 提詞暫停"; color: var(--mint) }
+#elapsed::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #ff3946; margin-right: 8px; display: inline-block }
+#drawer {
+  width: 100%; max-width: 470px; border: 1px solid #ffffff24; background: #11161bf5;
+  padding: 12px 16px; margin-bottom: 12px; border-radius: 22px; overflow: auto;
+  max-height: calc(60dvh - var(--bottom) - 160px); animation: rise .2s ease-out;
+}
+@keyframes rise { from { transform: translateY(40px); opacity: 0 } }
+#drawer button { border-radius: 12px; padding: 0 8px }
+#drawer .step { font-size: 24px; font-weight: 400 }
+#drawer button[aria-pressed=true], #settings[aria-expanded=true] { background: var(--mint); color: #09241e }
+#drawer > .row + .row { margin-top: 8px }
+#drawer output { font-variant-numeric: tabular-nums; color: var(--mint); font-weight: 650 }
+#drawer .number { min-width: 44px; text-align: center; font-size: 19px }
+#dim { flex: 1; width: 0; margin: 0; accent-color: var(--mint) }
+#playback { width: 100%; flex: 1; min-height: 0; background: black; border-radius: 18px; object-fit: contain }
+#actions { display: grid; gap: 10px; grid-template-columns: repeat(2, 1fr) }
+#actions .primary, #save-share[hidden] + a { grid-column: span 2 }
+#save-share[hidden] ~ #retake { grid-column: span 2 }
+#file-info { color: var(--muted); font-size: 14px }
+dialog { color: inherit; border: 1px solid #3b4349; background: #191e23; border-radius: 20px; padding: 22px; max-width: 90% }
+dialog::backdrop { background: #000b }
+dialog p { margin: 12px 0 24px }
+dialog button { flex: 1 }
+#confirm-retake { background: #ffbac0; color: #450e16 }
+#rotate, #home:not([hidden]) ~ #rotate { display: none }
+@media (orientation: landscape) {
+  #home[hidden] ~ #rotate { display: flex; align-items: center; justify-content: center; font-size: 21px; z-index: 5 }
+}
+@media (max-width: 360px) {
+  #drawer { padding: 10px; font-size: 14px }
+  #drawer .row { gap: 4px }
+  #controls { grid-template-columns: 1fr 1fr 84px 1fr }
+}
+@media (max-height: 650px) {
+  .content { gap: 12px; padding-block: calc(var(--top) + 10px) calc(var(--bottom) + 10px) }
+}
+</style>
+</head>
+<body>
+<main id="home" class="screen">
+  <div class="content">
+    <header class="row"><img class="brand" src="./apple-touch-icon.png" alt=""><h1>自拍提詞機</h1></header>
+    <div class="editor">
+      <div class="row between"><label for="script">逐字稿</label><span id="count"></span></div>
+      <textarea id="script" placeholder="在這裡貼上稿子，也可以直接開拍" autocomplete="off" spellcheck="false"></textarea>
+      <div id="local" class="row">
+        <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
+        <span>稿子只會存在這個瀏覽器</span>
+      </div>
+    </div>
+    <button id="go" class="primary">
+      <svg viewBox="0 0 24 24"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/></svg>前往拍攝
+    </button>
+  </div>
+</main>
+<section id="camera" class="screen" hidden>
+  <video id="preview" autoplay muted playsinline></video>
+  <div id="prompter" role="button" tabindex="0" aria-label="拖曳調整位置，錄影時點一下暫停或繼續捲動">
+    <div id="window"><div id="copy"></div><div id="empty" hidden>還沒貼稿子</div></div>
+  </div>
+  <div id="countdown" hidden></div>
+  <p id="error" role="alert" hidden></p>
+  <div id="dock">
+    <div id="drawer" hidden>
+      <div class="row between"><span>常用速度</span>
+        <div class="row"><button id="speed-240">240</button><button id="speed-300">300</button></div>
+      </div>
+      <div class="row between"><label for="speed-value">速度（字／分）</label>
+        <div class="row"><button class="step" id="speed-minus" aria-label="減速">−</button>
+          <output class="number" id="speed-value"></output>
+          <button class="step" id="speed-plus" aria-label="加速">＋</button></div>
+      </div>
+      <div class="row between"><label for="font-value">字級（px）</label>
+        <div class="row"><button class="step" id="font-minus" aria-label="縮小">−</button>
+          <output class="number" id="font-value"></output>
+          <button class="step" id="font-plus" aria-label="放大">＋</button></div>
+      </div>
+      <div class="row"><label for="dim">黑底深淺</label><input id="dim" type="range" min="30" max="80" value="50"><output id="dim-value"></output></div>
+    </div>
+    <div id="hint" hidden>拖曳調整起點，錄影時輕點可暫停提詞</div>
+    <div id="elapsed" hidden></div>
+    <div id="controls">
+      <button class="tool" id="to-script"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>回稿子</button>
+      <button class="tool" id="back"><svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>退一句</button>
+      <button id="rec" aria-label="開始錄影" disabled></button>
+      <button class="tool" id="settings" aria-expanded="false" aria-controls="drawer">
+        <svg viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>設定
+      </button>
+    </div>
+  </div>
+</section>
+<section id="result" class="screen" hidden>
+  <div class="content">
+    <header class="row between"><h1>錄影完成</h1><span id="file-info"></span></header>
+    <video id="playback" controls playsinline preload="auto"></video>
+    <p id="save-error" role="alert" hidden>無法分享，請改用下載。</p>
+    <div id="actions">
+      <button class="primary" id="save-share"><svg viewBox="0 0 24 24"><path d="M12 15V2m-5 5 5-5 5 5M6 10H4v12h16V10h-2"/></svg>分享或儲存影片</button>
+      <a id="save-download" download><svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>下載影片</a>
+      <button id="retake"><svg viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>重拍</button>
+    </div>
+  </div>
+</section>
+<dialog id="confirm"><h2>要捨棄這段影片嗎？</h2><p>影片還沒儲存，重拍後就無法復原。</p>
+  <div class="row"><button id="cancel-retake">取消</button><button id="confirm-retake">捨棄並重拍</button></div>
+</dialog>
+<div id="rotate" class="screen">請把手機直拿</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+const pad = n => String(n).padStart(2, '0');
+const readable = text => Array.from(text.replace(/\s/g, '')).length;
+const preview = $('preview'), copy = $('copy'), panel = $('prompter');
+let phase = 'home';
+
+// Settings
+function read(key, fallback) {
+  try { return localStorage.getItem('tp.' + key) ?? fallback; }
+  catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem('tp.' + key, value); }
+  catch { $('local').textContent = '瀏覽器無法儲存，請自行保留稿子'; }
+}
+const limits = { speed: [120, 480, 240], font: [20, 64, 30], dim: [30, 80, 50] };
+const settings = {};
+for (const [key, [min, max, initial]] of Object.entries(limits)) {
+  settings[key] = clamp(Number(read(key, initial)) || initial, min, max);
+}
+function renderSettings() {
+  $('speed-value').value = settings.speed;
+  $('font-value').value = settings.font;
+  $('dim').value = settings.dim;
+  $('dim-value').value = settings.dim + '%';
+  for (const speed of [240, 300]) {
+    $('speed-' + speed).setAttribute('aria-pressed', settings.speed === speed);
+  }
+  panel.style.backgroundColor = 'rgba(0,0,0,' + settings.dim / 100 + ')';
+  copy.style.fontSize = settings.font + 'px';
+}
+function change(key, value) {
+  const [min, max] = limits[key];
+  settings[key] = clamp(value, min, max);
+  save(key, settings[key]);
+  renderSettings();
+  if (key !== 'dim') measure();
+}
+for (const speed of [240, 300]) $('speed-' + speed).onclick = () => change('speed', speed);
+for (const [key, step] of [['speed', 10], ['font', 2]]) {
+  $(key + '-minus').onclick = () => change(key, settings[key] - step);
+  $(key + '-plus').onclick = () => change(key, settings[key] + step);
+}
+$('dim').oninput = e => change('dim', e.target.valueAsNumber);
+
+// Scroller
+let offset = 0, limit = 0, pixelsPerSecond = 0, chars = 0;
+let paused = false, frame = 0, previous = 0;
+function position(y) {
+  offset = clamp(y, 0, limit);
+  copy.style.transform = 'translate3d(0,' + (-offset) + 'px,0)';
+}
+function measure() {
+  if ($('camera').hidden) return;
+  const ratio = limit ? offset / limit : 0;
+  const height = copy.getBoundingClientRect().height;
+  limit = Math.max(0, height - parseFloat(getComputedStyle(copy).lineHeight));
+  pixelsPerSecond = chars ? height * settings.speed / 60 / chars : 0;
+  position(ratio * limit);
+}
+function buildCopy() {
+  const text = $('script').value;
+  chars = readable(text);
+  $('empty').hidden = chars > 0;
+  copy.replaceChildren();
+  if (chars) {
+    const fragment = document.createDocumentFragment();
+    for (const paragraph of text.split('\n')) {
+      const p = document.createElement('p');
+      // Each inline span marks one sentence, even when it wraps to several lines.
+      for (const sentence of paragraph.match(/[^。？！?!]*[。？！?!]+|[^。？！?!]+$/gu) || []) {
+        const span = document.createElement('span');
+        span.textContent = sentence;
+        p.append(span);
+      }
+      if (!p.hasChildNodes()) p.append(document.createElement('br'));
+      fragment.append(p);
+    }
+    copy.append(fragment);
+  }
+  measure();
+}
+function back() {
+  const spans = copy.querySelectorAll('span');
+  if (!spans.length) return;
+  const first = copy.getBoundingClientRect().top;
+  const line = parseFloat(getComputedStyle(copy).lineHeight);
+  let start = 0;
+  for (const span of spans) {
+    const rect = span.getClientRects()[0];
+    if (!rect || !span.textContent.trim()) continue;
+    const y = Math.round((rect.top - first) / line) * line;
+    if (y > offset + 0.01) break;
+    start = y;
+  }
+  position(start);
+}
+function tick() {
+  const now = performance.now();
+  const seconds = Math.min((now - previous) / 1000, .25);
+  previous = now;
+  if (!paused && offset < limit) position(offset + pixelsPerSecond * seconds);
+  const elapsed = Math.floor((now - started) / 1000);
+  const label = pad(Math.floor(elapsed / 60)) + ':' + pad(elapsed % 60);
+  if ($('elapsed').textContent !== label) $('elapsed').textContent = label;
+  frame = requestAnimationFrame(tick);
+}
+function togglePause() {
+  if (phase !== 'recording' || offset >= limit) return;
+  paused = !paused;
+  previous = performance.now();
+  panel.setAttribute('aria-pressed', paused);
+}
+let drag;
+panel.onpointerdown = e => {
+  if (!e.isPrimary || !['ready', 'recording'].includes(phase)) return;
+  panel.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, offset, phase, moved: false };
+};
+function move(e) {
+  if (!drag || !e.isPrimary || drag.phase !== phase) return;
+  const dy = drag.y - e.clientY;
+  if (Math.hypot(drag.x - e.clientX, dy) >= 8) drag.moved = true;
+  if (phase === 'ready' && drag.moved) position(drag.offset + dy);
+}
+panel.onpointermove = move;
+panel.onpointercancel = () => { drag = null; };
+panel.onpointerup = e => {
+  if (!e.isPrimary) return;
+  move(e);
+  if (drag && drag.phase === phase && !drag.moved) togglePause();
+  drag = null;
+};
+panel.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') togglePause(); };
+$('back').onclick = back;
+new ResizeObserver(measure).observe($('window'));
+
+// Recorder
+const candidates = [
+  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
+  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
+];
+let stream, recorder, wake, started, timer, file, objectURL, saved;
+let session = 0, wakeRequest = 0;
+function releaseWake() {
+  wakeRequest++;
+  wake?.release()?.catch(() => {});
+  wake = null;
+}
+async function requestWake() {
+  if (!navigator.wakeLock || document.visibilityState !== 'visible' || !stream) return;
+  releaseWake();
+  const id = wakeRequest;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (id === wakeRequest) wake = lock;
+    else await lock.release();
+  } catch { /* Low power mode can deny a screen lock. */ }
+}
+function releaseCamera() {
+  session++;
+  clearTimeout(timer);
+  cancelAnimationFrame(frame);
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+  preview.srcObject = null;
+  releaseWake();
+}
+async function camera(reset = false) {
+  const id = ++session;
+  show('camera');
+  drawer(false);
+  $('error').hidden = true;
+  setPhase('opening');
+  if (reset) position(0);
+  buildCopy();
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    return fail('請用 HTTPS 安全連線開啟，才能使用相機。');
+  }
+  if (!window.MediaRecorder) return fail('這個瀏覽器不支援錄影，請更新 Safari 或 Chrome。');
+  try {
+    const input = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: true,
+    });
+    if (id !== session) return input.getTracks().forEach(track => track.stop());
+    stream = input;
+    preview.srcObject = stream;
+    preview.muted = true;
+    requestWake();
+    await preview.play();
+    if (id === session) setPhase('ready');
+  } catch (error) {
+    if (id === session) fail(error.name === 'NotAllowedError'
+      ? '請在瀏覽器設定中允許使用相機和麥克風，再回稿子重試。'
+      : '無法開啟相機或麥克風，請關閉其他使用中的程式再試一次。');
+  }
+}
+function countdown(n) {
+  if (!n) return start();
+  $('countdown').textContent = n;
+  timer = setTimeout(() => countdown(n - 1), 1000);
+}
+function start() {
+  try {
+    const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
+    const options = { videoBitsPerSecond: 16000000 };
+    if (mimeType) options.mimeType = mimeType;
+    recorder = new MediaRecorder(stream, options);
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    recorder.onerror = () => stop();
+    recorder.onstop = () => {
+      const type = chunks[0]?.type || recorder.mimeType || mimeType;
+      recorder = null;
+      releaseCamera();
+      if (!chunks.length) return fail('沒有錄到影片，請回稿子再試一次。');
+      finish(new Blob(chunks, { type }));
+    };
+    recorder.start(1000);
+    started = previous = performance.now();
+    paused = false;
+    setPhase('recording');
+    tick();
+  } catch {
+    recorder = null;
+    fail('錄影啟動失敗，請回稿子再試一次。');
+  }
+}
+function stop() {
+  if (phase !== 'recording') return;
+  setPhase('stopping');
+  cancelAnimationFrame(frame);
+  if (recorder.state !== 'inactive') recorder.stop();
+}
+function finish(blob) {
+  const now = new Date();
+  const date = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+  const time = pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+  const ext = blob.type.startsWith('video/mp4') ? 'mp4' : 'webm';
+  file = new File([blob], 'selfie-' + date + '-' + time + '.' + ext, { type: blob.type.split(';')[0] });
+  saved = false;
+  objectURL = URL.createObjectURL(blob);
+  $('save-download').href = objectURL;
+  $('save-download').download = file.name;
+  $('file-info').textContent = ext.toUpperCase() + ' · ' + (blob.size / 1e6).toFixed(1) + ' MB';
+  $('save-error').hidden = true;
+  $('save-share').hidden = true;
+  try { $('save-share').hidden = !navigator.canShare?.({ files: [file] }); } catch {}
+  show('result');
+  setPhase('result');
+  $('playback').src = objectURL;
+}
+function discard() {
+  $('playback').pause();
+  $('playback').removeAttribute('src');
+  $('playback').load();
+  $('save-download').removeAttribute('href');
+  URL.revokeObjectURL(objectURL);
+  objectURL = file = null;
+  camera(true);
+}
+$('save-download').onclick = () => { saved = true; };
+$('save-share').onclick = async () => {
+  const current = file;
+  try {
+    await navigator.share({ files: [current] });
+    if (file === current) saved = true;
+  } catch (e) {
+    if (e.name !== 'AbortError') $('save-error').hidden = false;
+  }
+};
+$('retake').onclick = () => saved ? discard() : $('confirm').showModal();
+$('cancel-retake').onclick = () => $('confirm').close();
+$('confirm-retake').onclick = () => { $('confirm').close(); discard(); };
+
+// UI
+function show(screen) {
+  for (const id of ['home', 'camera', 'result']) $(id).hidden = id !== screen;
+}
+function setPhase(next) {
+  phase = next;
+  const recording = next === 'recording';
+  $('to-script').disabled = recording || next === 'stopping';
+  $('rec').disabled = !recording && next !== 'ready';
+  $('rec').classList.toggle('stop', recording);
+  $('rec').setAttribute('aria-label', recording ? '停止錄影' : '開始錄影');
+  $('back').disabled = $('rec').disabled || !chars;
+  $('settings').disabled = $('rec').disabled;
+  $('hint').hidden = next !== 'ready' || !limit || !$('drawer').hidden;
+  $('elapsed').hidden = !recording;
+  $('countdown').hidden = next !== 'countdown';
+  panel.removeAttribute('aria-pressed');
+}
+function fail(message) {
+  releaseCamera();
+  setPhase('error');
+  $('error').textContent = message;
+  $('error').hidden = false;
+}
+function drawer(open) {
+  $('drawer').hidden = !open;
+  $('settings').setAttribute('aria-expanded', open);
+  $('hint').hidden = open || phase !== 'ready' || !limit;
+}
+$('settings').onclick = () => drawer($('drawer').hidden);
+$('go').onclick = () => camera();
+$('to-script').onclick = () => {
+  releaseCamera();
+  setPhase('home');
+  show('home');
+};
+$('rec').onclick = () => {
+  if (phase === 'recording') return stop();
+  if (phase !== 'ready') return;
+  drawer(false);
+  setPhase('countdown');
+  countdown(new URLSearchParams(location.search).get('countdown') === '1' ? 1 : 3);
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    releaseWake();
+    if (phase === 'countdown') {
+      clearTimeout(timer);
+      setPhase('ready');
+    }
+    stop();
+  } else if (phase === 'ready') requestWake();
+});
+window.addEventListener('pagehide', () => {
+  if (phase === 'recording') stop();
+  if (phase !== 'stopping' && !$('camera').hidden) {
+    releaseCamera();
+    show('home');
+    setPhase('home');
+  }
+});
+function updateCount() {
+  $('count').textContent = readable($('script').value).toLocaleString('zh-TW') + ' 字';
+}
+$('script').value = read('script', '');
+$('script').oninput = () => {
+  save('script', $('script').value);
+  updateCount();
+};
+updateCount();
+renderSettings();
+</script>
+</body>
+</html>

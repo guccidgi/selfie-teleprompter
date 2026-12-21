@@ -2,6 +2,6 @@
   "name": "selfie-teleprompter",
   "private": true,
   "scripts": {
-    "test": "node tests/spike.test.mjs"
+    "test": "node tests/spike.test.mjs && node tests/app.test.mjs"
   }
 }
