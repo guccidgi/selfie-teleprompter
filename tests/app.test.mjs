@@ -76,7 +76,18 @@ async function openPage(mode = 'share') {
         log.recorder = this;
       }
       start(slice) { log.slice = slice; return super.start(slice); }
+      stop() {
+        // Observe stopping synchronously, before the native stop event switches screens.
+        log.rotateAtStop = document.querySelector('#rotate').getClientRects().length > 0;
+        return super.stop();
+      }
     };
+    if (mode === 'paste') Object.defineProperty(navigator, 'clipboard', { value: {
+      async readText() {
+        if (log.clipboard === undefined) throw new DOMException('Denied', 'NotAllowedError');
+        return log.clipboard;
+      },
+    } });
     if (mode === 'insecure') Object.defineProperty(window, 'isSecureContext', { value: false });
     if (mode === 'unsupported') window.MediaRecorder = undefined;
   }, mode);
@@ -191,11 +202,163 @@ async function result(page, share) {
   await page.context().close();
 }
 
+const items = '#library button.script-item';
+const current = items + '[aria-current="true"]';
+const upload = (name, text) => ({
+  name, mimeType: name.endsWith('.txt') ? 'text/plain' : 'text/markdown', buffer: Buffer.from(text),
+});
+async function editor(page, count, title, text) {
+  assert.equal(await page.locator(items).count(), count);
+  assert.equal(await page.locator(current).count(), 1);
+  const card = await page.textContent(current);
+  assert.ok(card.includes(title), card);
+  assert.ok(card.includes(Array.from(text.replace(/\s/g, '')).length + ' 字'), card);
+  assert.equal(await page.inputValue('#title'), title);
+  assert.equal(await page.inputValue('#script'), text);
+}
+
+async function libraryTests() {
+  const page = await openPage('library');
+  const blank = '未命名稿';
+  await editor(page, 1, blank, '');
+  await targets(page);
+  assert.equal(await page.getAttribute('#notice', 'role'), 'status');
+  assert.ok(await page.isHidden('#notice'));
+  const legacy = '  **〇**\n〇  ';
+  for (const text of [legacy, '']) {
+    await page.evaluate(text => {
+      localStorage.clear();
+      localStorage.setItem('tp.script', text);
+    }, text);
+    await page.reload();
+    await editor(page, 1, blank, text);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('tp.scripts'))[0].text), text);
+    assert.equal(await page.evaluate(() => localStorage.getItem('tp.script')), null);
+  }
+  const first = '〇'.repeat(96), second = '◇'.repeat(80);
+  await page.fill('#title', 'A');
+  await page.fill('#script', first);
+  await page.tap('#new');
+  await editor(page, 2, blank, '');
+  await page.fill('#title', 'B');
+  await page.fill('#script', second);
+  const [scripts, id] = await page.evaluate(() => [
+    JSON.parse(localStorage.getItem('tp.scripts')), localStorage.getItem('tp.current'),
+  ]);
+  assert.equal(new Set(scripts.map(s => s.id)).size, 2);
+  assert.ok(scripts.every(s => typeof s.id === 'string' && s.id && Number.isFinite(s.updated)));
+  assert.deepEqual(scripts.map(s => [s.title, s.text]), [['A', first], ['B', second]]);
+  assert.equal(id, scripts[1].id);
+  // An old tab may still write the legacy key after migration.
+  await page.evaluate(value => localStorage.setItem('tp.script', value), legacy);
+  await page.reload();
+  await editor(page, 2, 'B', second);
+  assert.equal(await page.evaluate(() => localStorage.getItem('tp.script')), legacy);
+  await page.locator(items).first().tap();
+  await editor(page, 2, 'A', first);
+  await page.reload();
+  await editor(page, 2, 'A', first);
+  await camera(page);
+  assert.equal(await page.textContent('#copy'), first);
+  await dragUp(page, 60);
+  assert.ok(await offset(page) > 0);
+  await page.tap('#to-script');
+  await page.locator(items).last().tap();
+  await camera(page);
+  assert.equal(await page.textContent('#copy'), second);
+  assert.equal(await offset(page), 0);
+  await page.tap('#to-script');
+
+  const input = page.locator('input#import-file[type=file][multiple]');
+  assert.equal(await input.count(), 1);
+  assert.ok(await input.isHidden());
+  const accept = (await input.getAttribute('accept')).split(',').map(s => s.trim());
+  for (const type of ['.txt', '.md', '.markdown', 'text/plain', 'text/markdown']) assert.ok(accept.includes(type));
+  const lines = ['---', 'x: 0', '---', '  ', '# A', '## B', '### C', '#### D', '##### E', '###### F',
+    '> **G** __H__ *I* [J](#j)', '---', '- K', '* L', '1. M', '***', '', '  ', '', 'N    '];
+  const cleaned = 'A\nB\nC\nD\nE\nF\nG H I J\nK\nL\nM\n\nN';
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.tap('#import')]);
+  assert.equal(await picker.element().getAttribute('id'), 'import-file');
+  await input.setInputFiles([upload('C.txt', lines.join('\r\n')), upload('D.1.md', lines.join('\n'))]);
+  const notice = page.locator('#notice');
+  await notice.filter({ hasText: /已匯入 2 篇/ }).waitFor();
+  await editor(page, 4, 'D.1', cleaned);
+  await page.locator(items).nth(2).tap();
+  await editor(page, 4, 'C', cleaned);
+  await input.setInputFiles(upload('D.1.md', '## 〇'));
+  await notice.filter({ hasText: /已匯入 1 篇/ }).waitFor();
+  await editor(page, 4, 'D.1', '〇');
+  const long = 'E'.repeat(50);
+  await input.setInputFiles([
+    upload('F.txt', 'x'.repeat(200 * 1024 + 1)), upload(long + '.markdown', '*〇*'), upload('G.md', '---\n***\n '),
+  ]);
+  await notice.filter({ hasText: /G\.md.*空/ }).waitFor();
+  assert.match(await notice.textContent(), /F\.txt.*太大/);
+  await editor(page, 5, long, '〇');
+  assert.ok(await page.locator('#library').evaluate(el => el.scrollWidth > el.clientWidth));
+  assert.ok(await page.locator('#home .content').evaluate(el => el.scrollHeight <= el.clientHeight));
+  await targets(page);
+  await page.reload();
+  await editor(page, 5, long, '〇');
+  const remove = page.locator('#library button[aria-label^="刪除"]');
+  assert.equal(await remove.count(), 5);
+  await remove.last().tap();
+  await page.locator('dialog[open]').waitFor();
+  assert.equal(await page.locator(items).count(), 5);
+  await page.tap('#cancel-delete');
+  await editor(page, 5, long, '〇');
+  for (let n = 5; n > 0; n--) {
+    await remove.last().tap();
+    await page.tap('#confirm-delete');
+    assert.equal(await page.locator(items).count(), Math.max(n - 1, 1));
+    assert.equal(await page.locator(current).count(), 1);
+    if (n === 5) await editor(page, 4, 'D.1', '〇');
+  }
+  await editor(page, 1, blank, '');
+  await page.reload();
+  await editor(page, 1, blank, '');
+  await page.evaluate(() => localStorage.setItem('tp.scripts', '['));
+  await page.reload();
+  await page.fill('#script', '〇');
+  assert.match(await notice.textContent(), /無法讀取/);
+  assert.equal(await page.evaluate(() => localStorage.getItem('tp.scripts')), '[');
+  await page.context().close();
+  console.log('通過：舊稿搬移、選稿、編輯、重新載入、提詞起點、批次匯入、清理、同名更新與刪除');
+
+  const paste = await openPage('paste');
+  for (const [value, message] of [[undefined, /無法.*剪貼簿/], ['  \n', /剪貼簿.*空/]]) {
+    await paste.evaluate(value => { log.clipboard = value; }, value);
+    await paste.tap('#paste');
+    assert.match(await paste.textContent('#notice'), message);
+    await editor(paste, 1, blank, '');
+  }
+  await paste.evaluate(value => { log.clipboard = value; }, legacy);
+  await paste.tap('#paste');
+  await editor(paste, 1, blank, legacy);
+  const raw = '# **〇**' + '◇'.repeat(10);
+  await paste.evaluate(value => { log.clipboard = value; }, raw);
+  await paste.tap('#paste');
+  await editor(paste, 2, raw.slice(0, 12), raw);
+  await paste.evaluate(() => {
+    Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+  });
+  await paste.fill('#script', second);
+  assert.match(await paste.textContent('#notice'), /無法儲存/);
+  await editor(paste, 2, raw.slice(0, 12), second);
+  await paste.locator(items).first().tap();
+  await editor(paste, 2, blank, legacy);
+  await paste.locator(items).last().tap();
+  await editor(paste, 2, raw.slice(0, 12), second);
+  await paste.context().close();
+  console.log('通過：貼上、剪貼簿錯誤與儲存空間不足');
+}
+
 try {
   server.listen(0, 'localhost');
   await once(server, 'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  await libraryTests();
   const page = await openPage();
   const script = Array.from({ length: 32 }, (_, i) => '〇 '.repeat(6) + '。？！?!'[i % 5]).join('\n');
   await targets(page);
@@ -342,6 +505,10 @@ try {
   // 稿子畫面橫向不遮（Android 鍵盤彈出時視窗會變寬扁），進拍攝畫面後才提示直拿。
   await empty.setViewportSize({ width: 874, height: 402 });
   assert.equal(await empty.getByText('請把手機直拿').isVisible(), false);
+  assert.ok(await empty.locator('#script').evaluate(el => {
+    const style = getComputedStyle(el);
+    return el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) >= 5 * parseFloat(style.lineHeight);
+  }));
   await empty.setViewportSize({ width: 402, height: 874 });
   await camera(empty);
   await empty.setViewportSize({ width: 874, height: 402 });
@@ -351,7 +518,12 @@ try {
   await recording(empty, 1);
   await empty.waitForTimeout(1200);
   assert.equal(await offset(empty), 0);
+  await empty.setViewportSize({ width: 874, height: 402 });
+  assert.ok(await empty.isHidden('#rotate'));
   await empty.tap('#rec');
+  assert.equal(await empty.evaluate(() => log.rotateAtStop), false);
+  await empty.locator('#result').waitFor();
+  await empty.setViewportSize({ width: 402, height: 874 });
   await result(empty, false);
   console.log('通過：末行停止、切到背景自動保留、未存確認、空稿、橫向與無喚醒 API');
 

@@ -50,15 +50,36 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
   padding: calc(var(--top) + 24px) 20px calc(var(--bottom) + 20px); gap: 20px;
 }
 .brand { width: 44px; border-radius: 13px }
-.editor { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 18px;
+#home .content { overflow-y: auto }
+#home .content > * { flex-shrink: 0 }
+#library { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none }
+#library::-webkit-scrollbar { display: none }
+.card { position: relative; flex: 0 0 164px; min-width: 0 }
+.script-item {
+  display: flex; flex-direction: column; align-items: stretch; width: 100%; text-align: left;
+  padding: 13px 46px 13px 14px; gap: 5px; background: #191e24; border: 1px solid #30383f;
+}
+.script-item[aria-current=true] { border-color: var(--mint); background: #112923; color: var(--mint) }
+.script-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.script-item small { font-size: 14px; font-weight: 400; color: var(--muted) }
+.delete { position: absolute; top: 0; right: 0; background: transparent; color: var(--muted) }
+.delete svg { width: 17px; height: 17px }
+.tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px }
+.tools button { padding: 0 4px; gap: 6px; font-size: 15px }
+.tools svg { width: 19px; height: 19px; color: var(--mint) }
+#notice { margin-top: 12px; color: var(--mint); font-size: 15px; overflow-wrap: anywhere }
+#notice:empty { display: none }
+#notice.warning { color: #ffd29c }
+.editor { display: flex; flex-direction: column; flex: 1 0 auto; padding: 8px 18px 16px;
   background: #161a1f; border: 1px solid #2d343b; border-radius: 21px }
 .editor:focus-within { border-color: #72f2c988 }
-.editor label { font-weight: 650; font-size: 17px }
-#count { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums }
+#title { width: 100%; padding: 0; background: transparent; color: white; border: 0; outline: 0;
+  font-size: 19px; font-weight: 650; cursor: text; text-overflow: ellipsis; user-select: text; -webkit-user-select: text }
+#count { margin-left: auto; font-variant-numeric: tabular-nums }
 textarea {
-  flex: 1; resize: none; padding: 16px 0; margin-top: 14px; border: 0; border-top: 1px solid #30363b;
+  flex: 1; min-height: 194px; resize: none; padding: 16px 0; border: 0; border-top: 1px solid #30363b;
   font: inherit; font-size: 19px; line-height: 1.68; color: white; background: transparent;
-  -webkit-user-select: text; user-select: text; outline: 0; overscroll-behavior: contain;
+  -webkit-user-select: text; user-select: text; outline: 0;
 }
 textarea::placeholder { color: #939fa8 }
 #local { color: var(--muted); font-size: 14px; gap: 6px }
@@ -134,12 +155,15 @@ dialog { color: inherit; border: 1px solid #3b4349; background: #191e23; border-
 dialog::backdrop { background: #000b }
 dialog p { margin: 12px 0 24px }
 dialog button { flex: 1 }
-#confirm-retake { background: #ffbac0; color: #450e16 }
+#delete-title { overflow-wrap: anywhere }
+#confirm-retake, #confirm-delete { background: #ffbac0; color: #450e16 }
 #rotate, #home:not([hidden]) ~ #rotate { display: none }
 @media (orientation: landscape) {
   #home[hidden] ~ #rotate { display: flex; align-items: center; justify-content: center; font-size: 21px; z-index: 5 }
 }
 @media (max-width: 360px) {
+  #home .content { padding-inline: 12px }
+  .tools button { font-size: 14px; gap: 4px }
   #drawer { padding: 10px; font-size: 14px }
   #drawer .row { gap: 4px }
   #controls { grid-template-columns: 1fr 1fr 84px 1fr }
@@ -153,12 +177,23 @@ dialog button { flex: 1 }
 <main id="home" class="screen">
   <div class="content">
     <header class="row"><img class="brand" src="./apple-touch-icon.png" alt=""><h1>自拍提詞機</h1></header>
+    <div id="library" role="group" aria-label="稿子清單"></div>
+    <div>
+      <div class="tools">
+        <button id="import"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></svg>匯入稿子</button>
+        <input hidden type="file" id="import-file" multiple accept=".txt,.md,.markdown,text/plain,text/markdown">
+        <button id="paste"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="5" rx="2"/><path d="M8 5H5v16h14V5h-3M9 13h6m-6 4h4"/></svg>貼上</button>
+        <button id="new"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>新增</button>
+      </div>
+      <p id="notice" role="status"></p>
+    </div>
     <div class="editor">
-      <div class="row between"><label for="script">逐字稿</label><span id="count"></span></div>
-      <textarea id="script" placeholder="在這裡貼上稿子，也可以直接開拍" autocomplete="off" spellcheck="false"></textarea>
+      <input id="title" aria-label="稿子標題" placeholder="未命名稿" autocomplete="off">
+      <textarea id="script" aria-label="逐字稿" placeholder="在這裡輸入稿子，留白也可以拍" autocomplete="off" spellcheck="false"></textarea>
       <div id="local" class="row">
         <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>
         <span>稿子只會存在這個瀏覽器</span>
+        <span id="count"></span>
       </div>
     </div>
     <button id="go" class="primary">
@@ -166,6 +201,17 @@ dialog button { flex: 1 }
     </button>
   </div>
 </main>
+<template id="card">
+  <div class="card">
+    <button class="script-item"><span></span><small></small></button>
+    <button class="delete"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button>
+  </div>
+</template>
+<dialog id="delete-dialog" aria-labelledby="delete-heading">
+  <h2 id="delete-heading">要刪除這篇稿子嗎？</h2>
+  <p>刪除「<span id="delete-title"></span>」後就無法復原。</p>
+  <div class="row"><button id="cancel-delete">取消</button><button id="confirm-delete">刪除</button></div>
+</dialog>
 <section id="camera" class="screen" hidden>
   <video id="preview" autoplay muted playsinline></video>
   <div id="prompter" role="button" tabindex="0" aria-label="拖曳調整位置，錄影時點一下暫停或繼續捲動">
@@ -227,15 +273,170 @@ const readable = text => Array.from(text.replace(/\s/g, '')).length;
 const preview = $('preview'), copy = $('copy'), panel = $('prompter');
 let phase = 'home';
 
-// Settings
+// Storage
 function read(key, fallback) {
   try { return localStorage.getItem('tp.' + key) ?? fallback; }
   catch { return fallback; }
 }
 function save(key, value) {
-  try { localStorage.setItem('tp.' + key, value); }
-  catch { $('local').textContent = '瀏覽器無法儲存，請自行保留稿子'; }
+  try { localStorage.setItem('tp.' + key, value); return true; }
+  catch { return false; }
 }
+
+// Library
+const untitled = '未命名稿';
+const title = $('title'), script = $('script'), library = $('library');
+function createScript(name = untitled, text = '') {
+  const id = crypto.randomUUID?.() ?? Date.now() + '-' + Math.random();
+  return { id, title: name, text, updated: Date.now() };
+}
+const stored = read('scripts', null);
+const legacy = stored === null ? read('script', null) : null;
+let unreadable = false;
+function loadScripts() {
+  if (stored === null) return [createScript(untitled, legacy ?? '')];
+  try {
+    const data = JSON.parse(stored);
+    if (Array.isArray(data) && data.every(item => typeof item?.id === 'string'
+        && typeof item.title === 'string' && typeof item.text === 'string')) {
+      return data.length ? data : [createScript()];
+    }
+  } catch { /* Preserve the original data if parsing fails. */ }
+  unreadable = true;
+  return [createScript()];
+}
+const scripts = loadScripts();
+const currentId = read('current', '');
+let selected = scripts.find(item => item.id === currentId) || scripts[0];
+let unsaved = false;
+function notice(message = '', warning = false) {
+  if (unreadable) message += ' 無法讀取稿子清單，本次修改不會儲存，請另存稿子。';
+  else if (unsaved) message += ' 瀏覽器無法儲存，請先備份稿子再離開。';
+  $('notice').textContent = message.trim();
+  $('notice').classList.toggle('warning', warning || unsaved);
+}
+function persist(message, warning) {
+  unsaved = unreadable || !save('scripts', JSON.stringify(scripts)) || !save('current', selected.id);
+  notice(message, warning);
+}
+function updateCard(card, item) {
+  const name = item.title.trim() || untitled;
+  const count = readable(item.text).toLocaleString('zh-TW') + ' 字';
+  card.querySelector('span').textContent = name;
+  card.querySelector('small').textContent = count;
+  card.querySelector('.delete').setAttribute('aria-label', '刪除「' + name + '」');
+  if (item === selected) $('count').textContent = count;
+}
+function selectScript(item, message, warning) {
+  selected = item;
+  title.value = item.title;
+  script.value = item.text;
+  script.scrollTop = 0;
+  const cards = scripts.map(entry => {
+    const card = $('card').content.firstElementChild.cloneNode(true);
+    const button = card.querySelector('.script-item');
+    updateCard(card, entry);
+    if (entry === item) button.setAttribute('aria-current', 'true');
+    button.onclick = () => selectScript(entry);
+    card.querySelector('.delete').onclick = () => confirmDelete(entry);
+    return card;
+  });
+  library.replaceChildren(...cards);
+  library.querySelector('[aria-current]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  persist(message, warning);
+}
+function addScript(item) {
+  scripts.push(item);
+  selectScript(item);
+}
+title.oninput = script.oninput = () => {
+  selected.title = title.value;
+  selected.text = script.value;
+  selected.updated = Date.now();
+  updateCard(library.querySelector('[aria-current]').parentElement, selected);
+  persist();
+};
+$('new').onclick = () => addScript(createScript());
+function confirmDelete(item) {
+  const dialog = $('delete-dialog');
+  $('delete-title').textContent = item.title.trim() || untitled;
+  $('confirm-delete').onclick = () => {
+    dialog.close();
+    const index = scripts.indexOf(item);
+    scripts.splice(index, 1);
+    if (!scripts.length) scripts.push(createScript());
+    selectScript(item === selected ? scripts[index] || scripts[index - 1] : selected);
+  };
+  dialog.showModal();
+}
+$('cancel-delete').onclick = () => $('delete-dialog').close();
+$('paste').onclick = async () => {
+  let text;
+  try { text = await navigator.clipboard.readText(); }
+  catch { return notice('無法讀取剪貼簿，請長按編輯區貼上。', true); }
+  if (!text.trim()) return notice('剪貼簿是空的，請先複製文字。', true);
+  if (selected.text.trim()) {
+    addScript(createScript(Array.from(text.trim()).slice(0, 12).join('').replace(/\s+/g, ' '), text));
+  } else {
+    selected.text = text;
+    selected.updated = Date.now();
+    selectScript(selected);
+  }
+};
+
+function cleanScript(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
+  if (lines[0].trim() === '---') {
+    const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---');
+    if (end > 0) lines.splice(0, end + 1);
+  }
+  return lines.map(line => line.trim()
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^#{1,6}(?:\s+|$)/, '')
+    .replace(/^(?:[-*]|\d+\.)\s+/, '')
+    .replace(/\[([^\[\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*/g, '$1$2$3')
+  ).filter(line => line !== '---' && line !== '***')
+    .join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+$('import').onclick = () => $('import-file').click();
+$('import-file').onchange = async event => {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  const imported = [], errors = [];
+  for (const file of files) {
+    if (file.size > 200 * 1024) {
+      errors.push(file.name + ' 太大，請選 200 KB 以內的檔案。');
+      continue;
+    }
+    if (!/\.(txt|md|markdown)$/i.test(file.name)) {
+      errors.push(file.name + ' 格式不支援，請選純文字或 Markdown 檔。');
+      continue;
+    }
+    let text;
+    try { text = cleanScript(await file.text()); }
+    catch { errors.push(file.name + ' 讀取失敗。'); continue; }
+    if (!text) { errors.push(file.name + ' 內容是空的。'); continue; }
+    imported.push({ title: file.name.replace(/\.[^.]+$/, ''), text });
+  }
+  if (!imported.length) return notice(errors.join(' '), true);
+  let last;
+  for (const entry of imported) {
+    last = scripts.find(item => item.title === entry.title);
+    if (last) Object.assign(last, entry, { updated: Date.now() });
+    else {
+      last = createScript(entry.title, entry.text);
+      scripts.push(last);
+    }
+  }
+  selectScript(last, '已匯入 ' + imported.length + ' 篇。' + errors.join(' '), errors.length > 0);
+};
+selectScript(selected);
+if (!unsaved && legacy !== null) {
+  try { localStorage.removeItem('tp.script'); } catch { /* The library already takes precedence. */ }
+}
+
+// Settings
 const limits = { speed: [120, 480, 240], font: [20, 64, 30], dim: [30, 80, 50] };
 const settings = {};
 for (const [key, [min, max, initial]] of Object.entries(limits)) {
@@ -255,7 +456,7 @@ function renderSettings() {
 function change(key, value) {
   const [min, max] = limits[key];
   settings[key] = clamp(value, min, max);
-  save(key, settings[key]);
+  if (!save(key, settings[key])) notice('瀏覽器無法儲存設定。', true);
   renderSettings();
   if (key !== 'dim') measure();
 }
@@ -389,13 +590,13 @@ function releaseCamera() {
   preview.srcObject = null;
   releaseWake();
 }
-async function camera(reset = false) {
+async function camera() {
   const id = ++session;
   show('camera');
   drawer(false);
   $('error').hidden = true;
   setPhase('opening');
-  if (reset) position(0);
+  position(0);
   buildCopy();
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     return fail('請用 HTTPS 安全連線開啟，才能使用相機。');
@@ -481,7 +682,7 @@ function discard() {
   $('save-download').removeAttribute('href');
   URL.revokeObjectURL(objectURL);
   objectURL = file = null;
-  camera(true);
+  camera();
 }
 $('save-download').onclick = () => { saved = true; };
 $('save-share').onclick = async () => {
@@ -505,6 +706,7 @@ function setPhase(next) {
   phase = next;
   const recording = next === 'recording';
   $('to-script').disabled = recording || next === 'stopping';
+  $('rotate').hidden = recording || next === 'stopping';
   $('rec').disabled = !recording && next !== 'ready';
   $('rec').classList.toggle('stop', recording);
   $('rec').setAttribute('aria-label', recording ? '停止錄影' : '開始錄影');
@@ -558,15 +760,6 @@ window.addEventListener('pagehide', () => {
     setPhase('home');
   }
 });
-function updateCount() {
-  $('count').textContent = readable($('script').value).toLocaleString('zh-TW') + ' 字';
-}
-$('script').value = read('script', '');
-$('script').oninput = () => {
-  save('script', $('script').value);
-  updateCount();
-};
-updateCount();
 renderSettings();
 </script>
 </body>
