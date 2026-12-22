@@ -1,0 +1,434 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { resolve, extname } from 'node:path';
+
+if (!process.env.PLAYWRIGHT_DIR) throw Error('請設定 PLAYWRIGHT_DIR');
+const { chromium } = createRequire(resolve(process.env.PLAYWRIGHT_DIR, 'package.json'))('.');
+const mime = {
+  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.js': 'text/javascript',
+  '.wasm': 'application/wasm', '.task': 'application/octet-stream', '.png': 'image/png',
+};
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://localhost').pathname;
+  const type = mime[extname(path)];
+  if (type && /^\/(beauty-spike\.html|apple-touch-icon\.png|(?:beauty|vendor\/mediapipe)\/[\w./-]+)$/.test(path)) {
+    try {
+      const data = await readFile(new URL('..' + path, import.meta.url));
+      return res.writeHead(200, { 'Content-Type': type }).end(data);
+    } catch {}
+  }
+  res.writeHead(404).end();
+});
+
+let browser, origin;
+const errors = [], external = [];
+async function open(mode = '') {
+  const context = await browser.newContext({
+    viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true,
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) {
+      external.push(url.href);
+      return route.abort();
+    }
+    if (mode === 'missing' && url.pathname.endsWith('.task')) return route.fulfill({ status: 404 });
+    return route.continue();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(30000);
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => {
+    if (m.type() === 'error' && !(mode === 'missing' && m.text().includes('404'))) errors.push(m.text());
+  });
+  const assets = [];
+  page.on('response', r => {
+    if (r.url().includes('/vendor/')) assets.push([new URL(r.url()).pathname, r.status()]);
+  });
+  await page.addInitScript(mode => {
+    window.calls = [];
+    const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      calls.push(constraints);
+      if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
+      if (mode !== 'texture') return get(constraints);
+      const c = document.createElement('canvas');
+      c.width = 480;
+      c.height = 800;
+      const ctx = c.getContext('2d');
+      const data = ctx.createImageData(c.width, c.height);
+      let seed = 37;
+      for (let i = 0; i < data.data.length; i += 4) {
+        seed = seed * 16807 % 2147483647;
+        const v = 132 + seed % 42;
+        data.data.set([v, v, v, 255], i);
+      }
+      setInterval(() => ctx.putImageData(data, 0, 0), 60);
+      return c.captureStream(20);
+    };
+    if (mode === 'gl') {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+        return kind === 'webgl2' ? null : getContext.call(this, kind, ...args);
+      };
+    }
+    if (mode === 'insecure') Object.defineProperty(navigator, 'mediaDevices', { value: undefined });
+    if (mode === 'capture') HTMLCanvasElement.prototype.captureStream = undefined;
+    if (mode === 'recorder') window.MediaRecorder = undefined;
+    else window.MediaRecorder = class extends MediaRecorder {
+      constructor(stream, options) {
+        super(stream, options);
+        window.options = options;
+        window.kinds = stream.getTracks().map(t => t.kind).sort();
+      }
+      start(ms) { window.timeslice = ms; super.start(ms); }
+    };
+    // Compare synchronously in the draw callback, before compositing clears the GL buffer.
+    const draw = WebGL2RenderingContext.prototype.drawArrays;
+    WebGL2RenderingContext.prototype.drawArrays = function(...args) {
+      draw.apply(this, args);
+      if (this.canvas.id === 'preview' && window.sample) {
+        const sample = window.sample;
+        window.sample = null;
+        sample(this.canvas);
+      }
+    };
+  }, mode);
+  assert.equal((await page.goto(origin + '/beauty-spike.html?seconds=2')).status(), 200);
+  assert.equal(await page.evaluate(() => calls.length), 0);
+  return { page, assets };
+}
+
+async function math(page) {
+  const r = await page.evaluate(() => {
+    const { EYES, inverseEye, matchEyes, ema } = window.__beauty;
+    const eye = { x: 50, y: 50, radius: 40 };
+    const at = (x, y, size, open = 1) => inverseEye({ x, y }, eye, { size, open });
+    const points = Array.from({ length: 478 }, () => ({ x: 0, y: 0 }));
+    function set([a,b,u,d], x, w, h) {
+      points[a] = { x: x - w/2, y: 50 };
+      points[b] = { x: x + w/2, y: 50 };
+      points[u] = { x, y: 50 - h/2 };
+      points[d] = { x, y: 50 + h/2 };
+    }
+    const right = [33,133,159,145], left = [362,263,386,374];
+    set(right, 30, 16, 3);
+    set(left, 70, 20, 6);
+    const small = matchEyes(points, 'right'), large = matchEyes(points, 'left');
+    const centers = ['right','left'].map(side => EYES[side].corners.reduce((s,i) => s + points[i].x/2, 0));
+    set(right, 30, 20, 6);
+    const equal = matchEyes(points, 'right');
+    set(left, 70, 14, 2);
+    const other = matchEyes(points, 'left');
+    set(left, 70, 20, 0);
+    set(right, 30, 20, 0);
+    let value = 0;
+    return {
+      center: at(50,50,1.25), outside: at(92,50,1.25), vertical: at(53,57,1,1.3),
+      inside: [1,1.1,1.25].map(s => at(60,50,s)),
+      zero: Array.from({length:101}, (_,x) => at(x,47,1)),
+      centers, small, large, equal, other, blink: matchEyes(points, 'right', small),
+      step: Array.from({length:20}, () => value = ema(value,1,.35)),
+    };
+  });
+  assert.deepEqual(r.center, { x:50,y:50 });
+  assert.deepEqual(r.outside, { x:92,y:50 });
+  assert.equal(r.vertical.x, 53);
+  assert.ok(Math.abs(r.vertical.y - (50 + 7/1.3)) < .1);
+  assert.ok(r.inside[0].x > r.inside[1].x && r.inside[1].x > r.inside[2].x && r.inside[2].x > 50);
+  r.zero.forEach((p,x) => assert.deepEqual(p, { x,y:47 }));
+  assert.deepEqual(r.centers, [30,70]);
+  const unit = { size:1, open:1 };
+  for (const [result, target, fixed] of [[r.small,'right','left'], [r.other,'left','right']]) {
+    assert.deepEqual(result[fixed], unit);
+    for (const k of ['size','open']) assert.ok(result[target][k] > 1 && result[target][k] <= 1.4);
+  }
+  assert.equal(r.small.right.size, 1.25);
+  assert.equal(r.small.right.open, 1.4);
+  assert.deepEqual(r.equal, { left:unit,right:unit });
+  assert.deepEqual(r.large, r.equal);
+  assert.deepEqual(r.blink, r.small);
+  assert.ok(r.step.every((v,i) => v > (r.step[i-1] ?? 0) && v <= 1) && r.step.at(-1) > .99);
+}
+
+async function shot(page, name) {
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.BEAUTY_SHOTS) await page.screenshot({
+    path: resolve(process.env.BEAUTY_SHOTS, name + '.png'),
+  });
+}
+async function checkDock(page, state) {
+  const layout = await page.evaluate(() => {
+    const rect = id => document.getElementById(id).getBoundingClientRect();
+    return {
+      top: rect('dock').top, panel: rect('panel').top, height: innerHeight,
+      overflow: document.getElementById('panel').scrollWidth > document.getElementById('panel').clientWidth,
+    };
+  });
+  const minimum = layout.height * .62;
+  assert.ok(layout.top >= minimum && layout.panel >= minimum, state + ' 遮住預覽 ' + JSON.stringify(layout));
+  assert.ok(!layout.overflow, state + ' 面板橫向溢出');
+  console.log(state + ' 控制區頂端 ' + layout.top + ' px / ' + layout.height + ' px');
+  await shot(page, state);
+}
+
+async function checkEyeColumns(page) {
+  const box = id => page.locator('#' + id).boundingBox();
+  const [left, right, openLeft, openRight] = await Promise.all(
+    ['eye-left','eye-right','open-left','open-right'].map(box));
+  for (const [a,b] of [[left,right], [openLeft,openRight]]) {
+    assert.ok(a.x + a.width <= b.x && a.y === b.y, '左眼滑桿應在同列右眼滑桿的左邊');
+    assert.ok([a,b].every(r => r.width >= 44 && r.height >= 44));
+  }
+  assert.ok(left.x === openLeft.x && right.x === openRight.x && left.y + left.height <= openLeft.y);
+}
+
+async function checkPanelScroll(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width:viewport.width, height:650 });
+  const panel = page.locator('#panel');
+  assert.ok(await panel.evaluate(el => el.scrollHeight > el.clientHeight));
+  await panel.hover();
+  for (const delta of [400, -400]) {
+    await page.mouse.wheel(0, delta);
+    await page.waitForFunction(down => {
+      const el = document.getElementById('panel');
+      return down ? el.scrollTop + el.clientHeight >= el.scrollHeight - 1 : el.scrollTop === 0;
+    }, delta > 0);
+    assert.equal(await page.evaluate(() => scrollY), 0);
+  }
+  await page.setViewportSize(viewport);
+}
+async function start(page) {
+  await page.click('#start');
+  await page.waitForFunction(() => !document.querySelector('#record').disabled || document.querySelector('#error').textContent);
+  assert.equal(await page.textContent('#error'), '');
+}
+async function pixels(page) {
+  return page.evaluate(() => new Promise(resolve => {
+    window.sample = canvas => {
+      const { width:w, height:h } = canvas;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { willReadFrequently:true });
+      function read(source) {
+        ctx.drawImage(source,0,0);
+        return ctx.getImageData(0,0,w,h).data;
+      }
+      const a = read(document.querySelector('#source')), b = read(canvas);
+      function region(x,y,width,height) {
+        let max = 0, before = 0, after = 0, changed = 0, peak = 0;
+        for (let j = y; j < y+height; j++) for (let i = x; i < x+width; i++) {
+          const n = (j*w+i)*4;
+          for (let k=n; k<n+3; k++) {
+            const diff = Math.abs(a[k]-b[k]);
+            max = Math.max(max, diff);
+            peak = Math.max(peak, b[k]);
+            if (diff > 2) changed++;
+            if (i === w-1) continue;
+            before += Math.abs(a[k]-a[k+4]);
+            after += Math.abs(b[k]-b[k+4]);
+          }
+        }
+        return { max, before, after, changed, peak };
+      }
+      resolve({
+        center: region((w>>1)-50,(h>>1)-50,100,100),
+        ...(w === 480 && {
+          right: region(130,300,60,32), left: region(290,300,60,32),
+          face: region(150,410,180,70), outside: region(0,0,70,150),
+          lip: region(215,541,50,16), brow: region(138,252,44,6),
+        all: region(0,0,w,h),
+        }),
+      });
+    };
+  }), undefined);
+}
+async function textureTest() {
+  const { page } = await open('texture');
+  await page.evaluate(async () => {
+    const { FaceLandmarker } = await import('./vendor/mediapipe/vision_bundle.mjs');
+    const create = FaceLandmarker.createFromOptions.bind(FaceLandmarker);
+    window.delegates = [];
+    FaceLandmarker.createFromOptions = (files, options) => {
+      delegates.push(options.baseOptions.delegate);
+      if (options.baseOptions.delegate === 'GPU') throw Error('模擬 GPU 初始化失敗');
+      return create(files, options);
+    };
+    HTMLVideoElement.prototype.requestVideoFrameCallback = undefined;
+    navigator.canShare = data => data.files?.[0] instanceof File;
+    navigator.share = async data => { window.shared = data.files[0].size; };
+  });
+  await start(page);
+  assert.deepEqual(await page.evaluate(() => delegates), ['GPU','CPU']);
+  await page.evaluate(() => {
+    const p = Array.from({length:478}, () => ({x:.5,y:.5,z:0}));
+    function oval(ids,x,y,w,h,angle = 0) {
+      ids.forEach((id,i) => {
+        const a = angle + 2*Math.PI*i/ids.length;
+        p[id] = {x:(x+w*Math.cos(a))/480,y:(y+h*Math.sin(a))/800,z:0};
+      });
+    }
+    oval([10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109],240,400,190,300,-Math.PI/2);
+    oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,42,24);
+    oval([263,249,390,373,374,380,381,382,362,398,384,385,386,387,388,466],320,316,42,24);
+    oval([55,65,52,53,46,70,63,105,66,107],160,255,52,15);
+    oval([285,295,282,283,276,300,293,334,296,336],320,255,52,15);
+    oval([291,375,321,405,314,17,84,181,91,146,61,185,40,39,37,0,267,269,270,409],240,550,70,32);
+    __beauty.setLandmarkOverride(() => p);
+    window.shrinkRight = () => {
+      oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,32,12);
+      __beauty.setLandmarkOverride(() => p);
+    };
+  });
+  const slider = (id, value) => page.locator('#'+id).fill(String(value));
+  assert.ok((await pixels(page)).all.max <= 2);
+  await slider('eye',100);
+  let r = await pixels(page);
+  assert.ok(r.right.changed > 500 && r.left.changed > 500 && r.outside.max <= 2);
+  await checkDock(page,'basic');
+  await page.click('#advanced summary');
+  await checkDock(page,'advanced');
+  await page.check('#eye-split');
+  await slider('eye-left',0);
+  await slider('eye-right',100);
+  await slider('open-right',60);
+  await checkDock(page,'split');
+  await checkEyeColumns(page);
+  r = await pixels(page);
+  assert.ok(r.right.changed > 500 && r.left.max <= 2);
+  await page.hover('#compare');
+  await page.mouse.down();
+  assert.ok((await pixels(page)).all.max <= 2);
+  await page.mouse.up();
+  assert.ok((await pixels(page)).right.changed > 500);
+  await checkPanelScroll(page);
+  await page.uncheck('#eye-split');
+  await slider('eye',0);
+  await slider('smooth',100);
+  r = await pixels(page);
+  assert.ok(r.face.before > 0 && r.face.after < .85*r.face.before, JSON.stringify(r));
+  for (const k of ['outside','lip','brow','left','right']) assert.ok(r[k].max <= 2, k);
+  await slider('smooth',0);
+  await page.evaluate(() => shrinkRight());
+  await page.check('#eye-match');
+  await page.selectOption('#eye-match-side','right');
+  r = await pixels(page);
+  assert.ok(r.right.changed > 500 && r.left.max <= 2);
+  await checkDock(page,'match');
+  await page.selectOption('#eye-match-side','left');
+  assert.ok((await pixels(page)).all.max <= 2);
+  await slider('smooth',100);
+  await page.evaluate(() => __beauty.setLandmarkOverride(() => null));
+  assert.ok((await pixels(page)).all.max <= 2);
+  await page.evaluate(() => shrinkRight());
+  await page.selectOption('#eye-match-side','right');
+  await page.click('#record');
+  await page.hover('#compare');
+  await page.mouse.down();
+  assert.ok((await pixels(page)).all.max <= 2);
+  await page.mouse.up();
+  assert.ok((await pixels(page)).right.changed > 500);
+  await page.locator('#report').filter({ hasText:'回放尺寸: 480×800' }).waitFor();
+  const report = await page.innerText('#report');
+  for (const line of ['推論 delegate: CPU','美膚: 100','自動對齊: 開','要調整的眼: 右眼']) {
+    assert.ok(report.split('\n').includes(line), report);
+  }
+  await page.click('#share');
+  assert.ok(await page.evaluate(() => shared > 0));
+  await page.context().close();
+}
+
+async function cameraTest() {
+  const { page, assets } = await open();
+  await math(page);
+  await shot(page,'initial');
+  await start(page);
+  await page.waitForFunction(() => /\d/.test(document.querySelector('#fps').textContent));
+  const info = await page.evaluate(() => {
+    const v = document.querySelector('#source'), c = document.querySelector('#preview');
+    return { call:calls[0], w:v.videoWidth, h:v.videoHeight, cw:c.width, ch:c.height,
+      transform:getComputedStyle(c).transform, fit:getComputedStyle(c).objectFit };
+  });
+  assert.deepEqual(info.call, {
+    audio:true, video:{ facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30} },
+  });
+  assert.ok(info.w && info.h && info.w === info.cw && info.h === info.ch);
+  assert.equal(info.transform,'matrix(-1, 0, 0, 1, 0, 0)');
+  assert.equal(info.fit,'cover');
+  for (const ext of ['.mjs','.wasm','.task']) assert.ok(assets.some(([path]) => path.endsWith(ext)));
+  assert.ok(assets.every(([path,status]) => path.startsWith('/vendor/mediapipe/') && status === 200));
+  const r = await pixels(page);
+  assert.ok(r.center.max <= 2 && r.center.peak > 0, JSON.stringify(r));
+  await shot(page,'preview');
+  await page.click('#toggle');
+  await shot(page,'collapsed');
+  await page.click('#record');
+  await page.locator('#report').filter({ hasText:/回放尺寸: [1-9]/ }).waitFor();
+  const result = await page.evaluate(async () => {
+    const save = document.querySelector('#save'), v = document.querySelector('#playback');
+    const blob = await (await fetch(save.href)).blob();
+    const types = ['video/mp4;codecs=avc1,mp4a','video/mp4;codecs=hvc1,mp4a','video/mp4',
+      'video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
+    return { size:blob.size, ext:save.download.split('.').pop(), w:v.videoWidth,h:v.videoHeight,
+      options, timeslice, kinds, type:types.find(t => MediaRecorder.isTypeSupported(t)) };
+  });
+  assert.deepEqual(result.kinds,['audio','video']);
+  assert.equal(result.timeslice,1000);
+  assert.equal(result.options.mimeType,result.type);
+  assert.equal(result.options.videoBitsPerSecond,16000000);
+  assert.ok(result.size > 0 && result.w === info.w && result.h === info.h);
+  const text = await page.innerText('#report');
+  const fields = Object.fromEntries(text.split('\n').map(line => {
+    assert.match(line,/^[^:]+: .+$/);
+    return line.split(/: (.*)/s);
+  }));
+  for (const key of ['userAgent','螢幕尺寸','devicePixelRatio','實際 track 寬度','實際 track 高度',
+    '實際 track fps','canvas 尺寸','模型載入 (ms)','美膚','眼睛大小','左右分開調','左眼大小','右眼大小',
+    '左眼睜開程度','右眼睜開程度','自動對齊','要調整的眼','處理格數','平均 fps','最慢一格 (ms)',
+    '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
+    'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
+  assert.equal(fields['測試頁版本'],'beauty-spike v1');
+  assert.match(fields['推論 delegate'],/^(GPU|CPU)$/);
+  assert.equal(fields['回放尺寸'],info.w+'×'+info.h);
+  assert.equal(+fields['檔案大小 (bytes)'],result.size);
+  assert.ok(+fields['實際秒數'] >= 1.9 && +fields['平均位元率 (Mbps)'] > 0);
+  assert.equal(fields['沒偵測到臉的格數'],fields['處理格數']);
+  assert.ok(Math.abs(+fields['平均 fps'] - +fields['處理格數'] / +fields['實際秒數']) < .02);
+  assert.equal(result.ext,fields['blob.type'].startsWith('video/mp4') ? 'mp4' : 'webm');
+  await shot(page,'report');
+  await page.click('#copy');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),text);
+  console.log('通過：純函式、本機模型、假相機、錄影、回放與報告',fields['推論 delegate'],fields['回放尺寸'],result.size);
+  await page.context().close();
+}
+
+try {
+  server.listen(0,'localhost');
+  await once(server,'listening');
+  origin = 'http://localhost:' + server.address().port;
+  browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  await cameraTest();
+  await textureTest();
+  console.log('通過：紋理、雙眼與單眼形變、按住看原圖、美膚遮罩與無臉還原');
+  for (const [mode, message] of Object.entries({
+    gl:/WebGL2/, missing:/模型/, denied:/允許.*相機/, insecure:/HTTPS/, capture:/captureStream/, recorder:/MediaRecorder/,
+  })) {
+    const { page } = await open(mode);
+    await page.click('#start');
+    await page.locator('#error').filter({ hasText:message }).waitFor();
+    assert.ok(await page.isDisabled('#record'));
+    await page.context().close();
+  }
+  assert.deepEqual(external,[]);
+  assert.deepEqual(errors,[]);
+  console.log('通過：六種錯誤提示、零外部請求、無未捕捉例外與非預期 console 錯誤');
+} finally {
+  await browser?.close();
+  server.close();
+}

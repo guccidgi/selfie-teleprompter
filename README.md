@@ -28,6 +28,20 @@
 
 靜態頁面可直接部署到 GitHub Pages，無須建置。使用已安裝的 Playwright 和 Chromium，將環境變數 `PLAYWRIGHT_DIR` 指向 Playwright 套件資料夾（含 `package.json`），再執行 `npm test`。
 
-測試在 localhost 隨機連接埠依序跑 `tests/spike.test.mjs` 和 `tests/app.test.mjs`。後者使用 402×874 的行動瀏覽器設定與模擬相機。實際畫質、主畫面啟動與系統分享仍需在手機確認。
+測試在 localhost 隨機連接埠依序跑 `tests/spike.test.mjs`、`tests/app.test.mjs` 和 `tests/beauty.test.mjs`。後兩者使用 402×874 的行動瀏覽器設定與模擬相機。實際畫質、主畫面啟動與系統分享仍需在手機確認。
 
 里程碑 1 的 `spike.html` 保留供真機試錄。從 HTTPS 開啟後允許相機與麥克風，試錄 10 秒，再複製報告比對要求、預覽與成片畫質。
+
+## 美顏錄影測試
+
+用 iPhone Safari 直式開啟 HTTPS 上的 [beauty-spike.html](./beauty-spike.html)，確認即時美顏能否維持 1080×1920、30 fps。先全關試錄，再開美膚與眼睛大小或單眼自動對齊，轉頭、眨眼並按住原圖比較。預覽左右鏡像，影片會錄進原圖對照，方向與相機輸入相同。預設錄 10 秒，可用 `?seconds=30` 改成 1–60 秒。正式提詞頁不受影響。
+
+請比對相機、畫布與回放尺寸，檢查平均 fps、慢格比例、相鄰格間隔與無臉格數，再回放確認流暢度。平均 fps 按錄影期間處理的格數計算，繪製時間量到 WebGL 指令送出為止。這些數字無法單獨證明編碼後每格都保留。沒有臉時仍執行推論，直接輸出原圖。
+
+套件、Wasm 與模型均從本站的 `vendor/mediapipe/` 載入。套件為 npm 的 `@mediapipe/tasks-vision` 1.5.0（[Apache-2.0](./vendor/mediapipe/LICENSE)），模型為 Google MediaPipe Face Landmarker float16 v1，見[來源說明](./vendor/mediapipe/README.txt)。測試頁限制連線為同源，阻擋套件的外部使用紀錄請求。
+
+## 待辦
+
+- 美顏 spike 過關後：把美膚、眼睛、單眼對齊併進正式頁，再補瘦鼻、下巴、蘋果肌、法令紋。
+- 單眼自動對齊若在轉頭時忽大忽小，改成「正面校正一次、之後固定補償量」。
+- Android 的稿子來源：現有「匯入稿子」已能從系統檔案選單挑 Google 雲端硬碟的檔；是否做直接登入 Google 雲端硬碟並自動列出稿子，排在美顏之後再評估。

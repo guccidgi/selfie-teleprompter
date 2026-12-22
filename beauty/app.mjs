@@ -1,0 +1,258 @@
+import { createPipeline } from './pipeline.mjs';
+import { EYES, ema, matchEyes, inverseEye } from './landmarks.mjs';
+
+// tasks-vision 1.5.0 flushes usage logs via fetch even on close(). Reject
+// before dispatch, with CSP as a backstop. Keep this policy on the spike page.
+const localFetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
+  if (url.origin !== location.origin) return Promise.reject(new TypeError('僅允許同源請求'));
+  return localFetch(input, init);
+};
+
+const $ = id => document.getElementById(id);
+const seconds = Number(new URLSearchParams(location.search).get('seconds'));
+const duration = Number.isInteger(seconds) && seconds >= 1 && seconds <= 60 ? seconds : 10;
+$('duration').textContent = duration;
+const candidates = [
+  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
+  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
+];
+const settings = {};
+// 僅供這張測試頁的自動化測試使用。傳入 null 可恢復模型輸出。
+window.__beauty = { EYES, ema, matchEyes, inverseEye, setLandmarkOverride(fn) { settings.override = fn; } };
+
+const sliders = {
+  smooth:'美膚', eye:'眼睛大小', 'eye-left':'左眼大小', 'open-left':'左眼睜開程度',
+  'eye-right':'右眼大小', 'open-right':'右眼睜開程度',
+};
+for (const [id,label] of Object.entries(sliders)) {
+  const row = document.createElement('label');
+  row.className = 'slider';
+  const [kind, side] = id.split('-');
+  const caption = side ? (kind === 'eye' ? '大小' : '睜開') : label;
+  row.innerHTML = caption + '<input type="range" min="0" max="100" value="0" id="' + id + '"><output>0</output>';
+  $(side ? 'controls-' + side : 'basic').append(row);
+  $(id).setAttribute('aria-label', label);
+  $(id).oninput = () => {
+    row.querySelector('output').value = $(id).value;
+    update();
+  };
+}
+function update() {
+  const split = $('eye-split').checked, match = $('eye-match').checked;
+  const pair = side => ({ size:$('eye-'+side).valueAsNumber, open:$('open-'+side).valueAsNumber });
+  Object.assign(settings, {
+    smooth:$('smooth').valueAsNumber, eye:$('eye').valueAsNumber, split, match,
+    side:$('eye-match-side').value, left:pair('left'), right:pair('right'),
+  });
+  $('eye').parentElement.hidden = split || match;
+  $('eye-split').disabled = match;
+  $('separate').hidden = !split || match;
+  $('side').hidden = !match;
+}
+for (const id of ['eye-split','eye-match','eye-match-side']) $(id).onchange = update;
+for (const [id, section] of [['eye-split','separate'], ['eye-match','side']]) {
+  $(id).addEventListener('change', () => {
+    if ($(id).checked) $(section).scrollIntoView({ block:'nearest' });
+  });
+}
+update();
+$('toggle').onclick = () => {
+  const hidden = $('panel').hidden = !$('panel').hidden;
+  $('toggle').textContent = hidden ? '調整' : '收合';
+  $('toggle').setAttribute('aria-expanded', !hidden);
+};
+const compare = $('compare');
+function original(pressed) {
+  settings.compare = pressed;
+  compare.setAttribute('aria-pressed', pressed);
+}
+compare.onpointerdown = event => {
+  if (!event.isPrimary) return;
+  compare.setPointerCapture(event.pointerId);
+  original(true);
+};
+compare.onpointerup = compare.onpointercancel = compare.onlostpointercapture = compare.onblur = () => original(false);
+compare.oncontextmenu = event => event.preventDefault();
+compare.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') original(true); };
+compare.onkeyup = () => original(false);
+
+const canvas = $('preview'), record = $('record'), playback = $('playback');
+let pipeline, fpsTimer, countdown, timer, stats, recorder, capture, file;
+function show(id) {
+  for (const name of ['home','studio','result']) $(name).hidden = name !== id;
+}
+function close() {
+  clearInterval(fpsTimer);
+  clearInterval(countdown);
+  clearTimeout(timer);
+  if (recorder) {
+    recorder.onstop = recorder.onerror = null;
+    if (recorder.state !== 'inactive') recorder.stop();
+  }
+  capture?.getTracks().forEach(t => t.stop());
+  pipeline?.close();
+  pipeline = stats = capture = recorder = null;
+  original(false);
+  record.disabled = true;
+  $('close').disabled = false;
+  $('start').disabled = false;
+  $('start').textContent = '開啟前鏡頭與麥克風';
+}
+function home(message = '') {
+  close();
+  $('error').textContent = message;
+  show('home');
+}
+$('close').onclick = () => home();
+window.addEventListener('pagehide', () => { if (pipeline) home(); });
+
+function measure(start, inferred, end, face) {
+  const elapsed = end - start;
+  stats.frames++;
+  stats.infer += inferred - start;
+  stats.draw += end - inferred;
+  stats.max = Math.max(stats.max, elapsed);
+  if (elapsed > 40) stats.slow++;
+  if (!face) stats.missing++;
+  if (stats.last && start - stats.last > 40) stats.gaps++;
+  stats.last = start;
+}
+$('start').onclick = async () => {
+  $('error').textContent = '';
+  $('start').disabled = true;
+  $('start').textContent = '正在開啟相機與載入模型…';
+  $('fps').textContent = '– fps';
+  record.textContent = '錄 ' + duration + ' 秒';
+  let frames = 0, time, lastStatus;
+  function onFrame(start, inferred, end, face) {
+    if (!time) {
+      time = start;
+      show('studio');
+      record.disabled = false;
+      fpsTimer = setInterval(() => {
+        const now = performance.now();
+        $('fps').textContent = (frames * 1000 / (now-time)).toFixed(1) + ' fps';
+        frames = 0;
+        time = now;
+      }, 1000);
+    }
+    frames++;
+    if (stats && recorder.state === 'recording') measure(start, inferred, end, face);
+    const status = face ? '鏡像預覽' : '未偵測到臉';
+    if (lastStatus !== status) $('status').textContent = lastStatus = status;
+  }
+  const current = pipeline = createPipeline({
+    video:$('source'), canvas, settings, onFrame, onError:home,
+  });
+  try { await current.start(); }
+  catch (e) { if (pipeline === current) home(e.message); }
+};
+
+function reportFields(blob, elapsed) {
+  const camera = pipeline.camera, { delegate, loadMs } = pipeline.model;
+  const { frames, max, infer, draw, slow, gaps, missing } = stats;
+  const mean = n => (n / Math.max(frames,1)).toFixed(2);
+  return {
+    '測試頁版本':'beauty-spike v1',
+    '回放尺寸':'讀取中…',
+    '平均 fps':(frames/elapsed).toFixed(2),
+    '處理格數':frames, '最慢一格 (ms)':max.toFixed(2),
+    '推論平均 (ms)':mean(infer), '繪製平均 (ms)':mean(draw),
+    '超過 40 ms 格數':slow, '超過 40 ms 比例':mean(100*slow)+'%',
+    '相鄰格間隔超過 40 ms 次數':gaps,
+    '沒偵測到臉的格數':missing,
+    'blob.type':blob.type, '檔案大小 (bytes)':blob.size, '實際秒數':elapsed.toFixed(3),
+    '平均位元率 (Mbps)':(blob.size * 8 / elapsed / 1e6).toFixed(3),
+    '實際 track 寬度':camera.width ?? canvas.width, '實際 track 高度':camera.height ?? canvas.height,
+    '實際 track fps':camera.frameRate ?? '未提供', 'canvas 尺寸':canvas.width+'×'+canvas.height,
+    '推論 delegate':delegate, '模型載入 (ms)':Math.round(loadMs),
+    ...Object.fromEntries(Object.entries(sliders).map(([id,label]) => [label,$(id).value])),
+    '左右分開調':settings.split ? '開' : '關', '自動對齊':settings.match ? '開' : '關',
+    '要調整的眼':settings.side === 'left' ? '左眼' : '右眼',
+    '螢幕尺寸':screen.width+'×'+screen.height, devicePixelRatio, userAgent:navigator.userAgent,
+  };
+}
+function finish(blob, elapsed) {
+  const fields = reportFields(blob, elapsed);
+  close();
+  const save = $('save');
+  save.download = 'beauty-test.' + (blob.type.startsWith('video/mp4') ? 'mp4' : 'webm');
+  save.href = URL.createObjectURL(blob);
+  file = new File([blob], save.download, { type:blob.type.split(';')[0] });
+  $('share').hidden = true;
+  try { $('share').hidden = !(navigator.share && navigator.canShare?.({ files:[file] })); } catch {}
+  $('feedback').textContent = '';
+  function render() {
+    $('report').textContent = Object.entries(fields).map(([k,v]) => k + ': ' + v).join('\n');
+  }
+  render();
+  show('result');
+  function dimensions() {
+    clearTimeout(timer);
+    const w = playback.videoWidth, h = playback.videoHeight;
+    fields['回放尺寸'] = w && h ? w+'×'+h : '無法讀取，仍可下載影片。';
+    render();
+  }
+  timer = setTimeout(dimensions, 8000);
+  playback.onloadedmetadata = playback.onerror = dimensions;
+  playback.src = save.href;
+  playback.load();
+}
+
+record.onclick = () => {
+  record.disabled = $('close').disabled = true;
+  const fail = () => home('錄影失敗，請確認瀏覽器支援畫布錄影，再重新開啟相機。');
+  try {
+    const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
+    const options = { videoBitsPerSecond:16000000 };
+    if (mimeType) options.mimeType = mimeType;
+    capture = pipeline.capture();
+    recorder = new MediaRecorder(capture, options);
+    const chunks = [];
+    let stopped;
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    recorder.onerror = fail;
+    recorder.onstop = () => {
+      if (!chunks.length) return fail();
+      const type = chunks[0].type || recorder.mimeType || mimeType;
+      finish(new Blob(chunks,{ type }), ((stopped ?? performance.now()) - started) / 1000);
+    };
+    recorder.start(1000);
+    const started = performance.now();
+    stats = { frames:0, max:0, infer:0, draw:0, slow:0, missing:0, gaps:0 };
+    function tick() {
+      record.textContent = '剩下 ' + Math.max(0, Math.ceil(duration - (performance.now()-started)/1000)) + ' 秒';
+    }
+    tick();
+    countdown = setInterval(tick, 250);
+    timer = setTimeout(() => {
+      clearInterval(countdown);
+      stopped = performance.now();
+      record.textContent = '處理中…';
+      if (recorder.state !== 'inactive') recorder.stop();
+    }, duration * 1000);
+  } catch { fail(); }
+};
+$('retry').onclick = () => {
+  clearTimeout(timer);
+  playback.pause();
+  playback.onloadedmetadata = playback.onerror = null;
+  playback.removeAttribute('src');
+  playback.load();
+  URL.revokeObjectURL($('save').href);
+  $('save').removeAttribute('href');
+  file = null;
+  home();
+};
+$('share').onclick = async () => {
+  try { await navigator.share({ files:[file] }); }
+  catch (e) { if (e.name !== 'AbortError') $('feedback').textContent = '無法分享，請改用下載。'; }
+};
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('report').textContent);
+    $('feedback').textContent = '已複製完整報告。';
+  } catch { $('feedback').textContent = '請長按下方報告，選取文字後複製。'; }
+};

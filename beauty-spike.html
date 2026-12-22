@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob:; media-src 'self' blob:; img-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e11">
+<link rel="icon" href="./apple-touch-icon.png">
+<title>自拍美顏測試</title>
+<style>
+:root { color-scheme: dark; --mint:#72f2c9; --muted:#b2bcc5; --top:env(safe-area-inset-top,0px);
+  --bottom:env(safe-area-inset-bottom,0px); background:#0b0e11; color:#fafafa;
+  font:16px/1.5 system-ui,sans-serif; -webkit-text-size-adjust:100%; accent-color:var(--mint) }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body,h1,h2,p,pre { margin:0 }
+h1 { font-size:26px }
+h2 { font-size:20px }
+button,a,select,summary { color:inherit; font:inherit; min-height:48px; min-width:48px; border:0;
+  padding:0 12px; border-radius:15px; background:#2a3036; cursor:pointer; touch-action:manipulation }
+button,a { display:flex; align-items:center; justify-content:center; font-weight:650; text-decoration:none }
+button:active,a:active { filter:brightness(.8) }
+button:disabled { opacity:.55 }
+.primary { background:var(--mint); color:#09241e }
+.row { display:flex; align-items:center; gap:10px; justify-content:space-between }
+.actions > * { flex:1 }
+#home,#result { margin:auto; max-width:540px; padding:calc(22px + var(--top)) 18px calc(24px + var(--bottom)) }
+#home { min-height:100dvh; display:flex; flex-direction:column; justify-content:center; gap:20px }
+#home header { display:flex; align-items:center; gap:12px }
+#home img { border-radius:14px }
+#home p { color:var(--muted) }
+#home article { padding:20px; border:1px solid #30383f; background:#191e24; border-radius:22px }
+#home article p { margin-top:10px }
+#home strong,output,#feedback { color:var(--mint) }
+#start { min-height:58px; font-size:18px }
+#home small { text-align:center; color:var(--muted); font-size:14px }
+#error { color:#ffd29c; text-align:center }
+#error:empty { display:none }
+#source { position:fixed; opacity:0; pointer-events:none; width:1px; height:1px }
+html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
+#studio,#preview { position:fixed; inset:0; width:100%; height:100dvh; background:black }
+#preview { transform:scaleX(-1); object-fit:cover }
+#hud { position:absolute; top:calc(14px + var(--top)); left:14px; right:14px }
+#hud > * { background:#090d12d9; padding:6px 13px; border-radius:24px; font-size:14px; font-variant-numeric:tabular-nums }
+#fps { color:var(--mint) }
+#dock { position:absolute; bottom:0; width:min(100%,500px); left:50%; transform:translateX(-50%);
+  display:flex; flex-direction:column; gap:8px; max-height:calc(38dvh - 1px);
+  padding:0 12px calc(var(--bottom) + 12px); -webkit-user-select:none; user-select:none }
+#dock .actions { flex:none }
+#panel { min-height:0; overflow-y:auto; overscroll-behavior-y:contain; padding:2px 14px;
+  border-radius:21px; background:rgb(9 13 18 / .55); border:1px solid #ffffff30;
+  text-shadow:0 1px 3px #000a }
+.slider { display:grid; align-items:center; grid-template-columns:5em 1fr 2em; gap:8px }
+.slider output { text-align:right; font-variant-numeric:tabular-nums }
+input[type=range] { width:100%; height:44px; min-width:44px; margin:0; cursor:pointer }
+summary { line-height:48px; padding:0; color:var(--mint); background:none }
+summary small { display:none; margin-left:10px; color:white; font-size:12px }
+details[open] summary small { display:inline }
+details { border-top:1px solid #ffffff24 }
+.check { min-height:44px; display:flex; align-items:center; gap:8px; cursor:pointer }
+input[type=checkbox] { width:22px; height:22px; margin:0 }
+.columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+#separate strong { display:block; text-align:center; font-size:14px; line-height:22px }
+#separate .slider { grid-template-columns:2em 1fr 2em; gap:4px; font-size:14px }
+#eye-match-side { flex:1 }
+#side { padding-bottom:8px }
+#toggle,#compare,#close { background:#11161bf5 }
+#toggle { flex:0 0 64px }
+#compare { touch-action:none; -webkit-touch-callout:none; padding:0 6px }
+#compare[aria-pressed=true] { background:var(--mint); color:#09241e }
+#record { background:#f7fafb; color:#11161b; gap:8px; padding:0 6px; min-height:56px }
+#record::before { content:''; width:19px; height:19px; border-radius:50%; background:#ff3946 }
+#result > * + * { margin-top:14px }
+#playback { width:100%; display:block; background:black; height:30dvh; border-radius:18px }
+#report { padding:15px; font:14px/1.7 ui-monospace,monospace; background:#191e24;
+  border-radius:16px; white-space:pre-wrap; overflow-wrap:anywhere }
+#feedback:empty { display:none }
+@media(max-width:370px) { #dock { font-size:14px } .row { gap:5px } #panel { padding-inline:10px } }
+</style>
+</head>
+<body>
+<video id="source" playsinline muted aria-hidden="true"></video>
+<main id="home">
+  <header><img width="48" height="48" src="./apple-touch-icon.png" alt=""><h1>自拍美顏測試</h1></header>
+  <article>
+    <strong>直式錄影 · 目標 1080 × 1920，30 fps</strong>
+    <p>手機直拿，調整美膚和眼睛大小，或在進階設定裡自動對齊單眼。</p>
+    <p>試錄 <span id="duration">10</span> 秒，看看成片尺寸和處理速度。錄影時按住「看原圖」，影片也會保留這段對照。</p>
+  </article>
+  <div id="error" role="alert"></div>
+  <button class="primary" id="start">開啟前鏡頭與麥克風</button>
+  <small>所有處理都在這台裝置上完成，影片不會上傳。</small>
+</main>
+<section id="studio" hidden>
+  <canvas id="preview"></canvas>
+  <div class="row" id="hud"><span id="fps">– fps</span><span id="status">預覽鏡像</span><button id="close">關閉相機</button></div>
+  <div id="dock">
+    <div id="panel">
+      <div id="basic"></div>
+      <details id="advanced">
+        <summary>進階<small>左右以你自己為準，自動對齊會暫停手調</small></summary>
+        <div class="columns">
+          <label class="check"><input id="eye-split" type="checkbox">左右分開調</label>
+          <label class="check"><input id="eye-match" type="checkbox">自動對齊</label>
+        </div>
+        <div class="columns" id="separate" hidden>
+          <div id="controls-left"><strong>左眼</strong></div>
+          <div id="controls-right"><strong>右眼</strong></div>
+        </div>
+        <label class="row" id="side" hidden>要調整的眼
+          <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
+        </label>
+      </details>
+    </div>
+    <div class="row actions">
+      <button id="toggle" aria-expanded="true" aria-controls="panel">收合</button>
+      <button id="compare" aria-pressed="false">按住看原圖</button>
+      <button id="record" disabled>開始錄影</button>
+    </div>
+  </div>
+</section>
+<section id="result" hidden>
+  <header class="row"><h1>錄影完成</h1><button id="retry">再測一次</button></header>
+  <video id="playback" playsinline controls preload="auto"></video>
+  <div class="row actions"><a id="save" download>下載影片</a><button id="share" hidden>分享影片</button></div>
+  <div class="row"><h2>測試報告</h2><button id="copy" class="primary">複製報告</button></div>
+  <p id="feedback" role="status"></p>
+  <pre id="report"></pre>
+</section>
+<script type="module" src="./beauty/app.mjs"></script>
+</body>
+</html>
