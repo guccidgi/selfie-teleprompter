@@ -39,10 +39,13 @@ button:disabled { opacity:.55 }
 #source { position:fixed; inset:0; pointer-events:none; width:100%; height:100%; object-fit:cover }
 html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #studio,#preview { position:fixed; inset:0; width:100%; height:100dvh; background:black }
-#preview { transform:scaleX(-1); object-fit:cover }
+#preview,#landmarks { transform:scaleX(-1); object-fit:cover }
+#landmarks { position:fixed; inset:0; width:100%; height:100dvh; pointer-events:none }
 #hud { position:absolute; top:calc(8px + var(--top)); left:10px; right:10px; font-variant-numeric:tabular-nums }
 #hud .row { gap:4px }
 #hud .row > * { background:#090d12d9; padding:6px 9px; border-radius:24px; font-size:13px }
+#hud .row #status { text-align:center; text-wrap:balance; font-size:12px }
+#hud .row > :not(#status) { flex:none }
 #diagnostics { width:fit-content; max-width:100%; border-radius:10px; padding:3px 7px; margin-top:3px;
   font-size:clamp(10px,2.85vw,12px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:#090d12aa }
 #diagnostic-text { padding:12px; background:#11161bf5; border-radius:12px; white-space:pre-wrap;
@@ -66,10 +69,13 @@ details { border-top:1px solid #ffffff24 }
 .check { min-height:44px; display:flex; align-items:center; gap:8px; cursor:pointer }
 input[type=checkbox] { width:22px; height:22px; margin:0 }
 .columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+.switches { display:flex; justify-content:space-between; gap:4px; flex-wrap:wrap; font-size:14px }
+.switches .check { gap:5px }
 #separate strong { display:block; text-align:center; font-size:14px; line-height:22px }
 #separate .slider { grid-template-columns:2em 1fr 2em; gap:4px; font-size:14px }
 #eye-match-side { flex:1 }
 #side { padding-bottom:8px }
+#side small { display:block; font-size:13px; text-align:right }
 #toggle,#compare,#close { background:#11161bf5 }
 #toggle { flex:0 0 64px }
 #compare { touch-action:none; -webkit-touch-callout:none; padding:0 6px }
@@ -99,6 +105,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
 <section id="studio" hidden>
   <video id="source" playsinline muted autoplay aria-hidden="true"></video>
   <canvas id="preview"></canvas>
+  <canvas id="landmarks" hidden aria-hidden="true"></canvas>
   <div id="hud">
     <div class="row"><span id="fps">– fps</span><span id="status">鏡像預覽</span>
       <button id="copy-diagnostics">複製診斷</button><button id="close">關閉相機</button></div>
@@ -111,17 +118,21 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
       <div id="basic"></div>
       <details id="advanced">
         <summary>進階<small>左右以你自己為準，自動對齊會暫停手調</small></summary>
-        <div class="columns">
+        <div class="switches">
           <label class="check"><input id="eye-split" type="checkbox">左右分開調</label>
           <label class="check"><input id="eye-match" type="checkbox">自動對齊</label>
+          <label class="check"><input id="show-landmarks" type="checkbox">顯示特徵點</label>
         </div>
         <div class="columns" id="separate" hidden>
           <div id="controls-left"><strong>左眼</strong></div>
           <div id="controls-right"><strong>右眼</strong></div>
         </div>
-        <label class="row" id="side" hidden>要調整的眼
-          <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
-        </label>
+        <div id="side" hidden>
+          <label class="row">要補的那隻眼
+            <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
+          </label>
+          <small>另一隻眼不會動</small>
+        </div>
       </details>
     </div>
     <div class="row actions">

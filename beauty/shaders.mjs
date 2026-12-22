@@ -8,10 +8,10 @@ void main() {
 
 const fragment = `#version 300 es
 precision highp float;
-uniform sampler2D camera, mask;
+uniform highp sampler2D camera, mask;
 uniform vec2 resolution, leftScale, rightScale;
 uniform vec3 leftEye, rightEye;
-uniform float strength, feather;
+uniform float strength, feather, radius;
 uniform bool activeEffects;
 out vec4 color;
 
@@ -36,21 +36,30 @@ float skin(vec2 uv) {
   return center * smoothstep(3., 8., coverage);
 }
 
-// Spatial weights and a color-distance cutoff preserve high-contrast edges.
+// Sample the disk in pixel space. Keep nearby skin tones together, reject
+// large color jumps (e.g. a dark hair crossing the forehead).
 vec3 soften(vec2 uv, vec3 base) {
-  vec3 sum = base;
-  float weights = 1.;
-  vec2 stepUV = clamp(feather * .28, 1., 3.) / resolution;
-  for (int i=0; i<12; i++) {
+  // Check nearby texel centers before the wider, bilinear taps can blend
+  // skin into narrow, high-contrast strands.
+  vec2 edge = vec2(2., 0.) / resolution.x;
+  vec2 vertical = vec2(0., 2.) / resolution.y;
+  vec3 dx = max(abs(texture(camera, uv+edge).rgb-base), abs(texture(camera, uv-edge).rgb-base));
+  vec3 dy = max(abs(texture(camera, uv+vertical).rgb-base), abs(texture(camera, uv-vertical).rgb-base));
+  float contrast = max(dot(dx,dx), dot(dy,dy));
+  if (contrast >= .22) return base;
+  vec3 sum = base * .65;
+  float weights = .65;
+  vec2 stepUV = radius / resolution;
+  for (int i=0; i<16; i++) {
     float a = float(i) * 2.399963;
-    float r = sqrt(float(i+1) * .33);
+    float r = sqrt(float(i+1) / 16.);
     vec3 tap = texture(camera, uv + vec2(cos(a), sin(a))*r*stepUV).rgb;
     vec3 diff = tap - base;
-    float w = exp(-.27*r*r - 30.*dot(diff,diff));
+    float w = (1. - .45*r*r) * (1. - smoothstep(.025, .135, dot(diff,diff)));
     sum += tap*w;
     weights += w;
   }
-  return sum / weights;
+  return mix(sum / weights, base, smoothstep(.09, .22, contrast));
 }
 
 void main() {
@@ -64,7 +73,7 @@ void main() {
   color = texture(camera, uv);
   if (strength > 0.) {
     float amount = strength * skin(uv);
-    if (amount > 0.) color.rgb = mix(color.rgb, soften(uv, color.rgb), amount * .88);
+    if (amount > 0.) color.rgb = mix(color.rgb, soften(uv, color.rgb), amount * .97);
   }
 }`;
 
@@ -114,7 +123,7 @@ export function createRenderer(gl) {
     gl.viewport(0, 0, width, height);
     gl.uniform2f(uniforms.resolution, width, height);
     upload(video);
-    gl.uniform1i(uniforms.activeEffects, !!face);
+    gl.uniform1i(uniforms.activeEffects, face ? 1 : 0);
     if (face) {
       for (const name of ['left','right']) {
         const { x,y,radius,size,open } = face[name];
@@ -130,6 +139,9 @@ export function createRenderer(gl) {
           mask = c.getContext('2d', { alpha:false });
         }
         const feather = Math.max(6, (face.left.width + face.right.width) * .055);
+        const a = face.points[234], b = face.points[454];
+        const faceWidth = Math.hypot(b.x-a.x,b.y-a.y);
+        gl.uniform1f(uniforms.radius, faceWidth * (.012 + .013 * face.smooth/100));
         paintMask(mask, face.points, width, height, feather);
         gl.uniform1f(uniforms.feather, feather);
         gl.activeTexture(gl.TEXTURE1);

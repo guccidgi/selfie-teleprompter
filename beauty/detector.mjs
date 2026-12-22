@@ -13,11 +13,11 @@ export function restrictFetch() {
   };
 }
 
-export async function createDetector(bytes, notify) {
+export async function createDetector(bytes, notify, initialDelegate = 'GPU') {
   const { FilesetResolver, FaceLandmarker } = await import('../vendor/mediapipe/vision_bundle.mjs');
   const files = await FilesetResolver.forVisionTasks(new URL('../vendor/mediapipe/wasm', import.meta.url).href);
   const inWorker = typeof document === 'undefined';
-  let detector, delegate = 'GPU';
+  let detector, delegate = initialDelegate;
   function create() {
     self.Module = {
       printErr(line) {
@@ -42,11 +42,15 @@ export async function createDetector(bytes, notify) {
   async function fallback(error) {
     close();
     delegate = 'CPU';
-    notify({ error:describe(error), fallback:'GPU → CPU', delegate });
+    const thread = inWorker ? 'Worker' : '主執行緒';
+    notify({ error:describe(error), fallback:thread+'+GPU → '+thread+'+CPU（推論錯誤）', delegate });
     detector = await create();
   }
   try { detector = await create(); }
-  catch (error) { await fallback(error); }
+  catch (error) {
+    if (delegate === 'CPU') throw error;
+    await fallback(error);
+  }
   return {
     delegate, close,
     async detect(image, stamp, test) {
@@ -57,7 +61,7 @@ export async function createDetector(bytes, notify) {
           while (performance.now() < end) { /* simulate blocking inference */ }
         }
         if (test?.error) throw Error(test.error);
-        return detector.detectForVideo(image, stamp).faceLandmarks[0];
+        return detector.detectForVideo(image, stamp)?.faceLandmarks?.[0] ?? null;
       } catch (error) {
         if (delegate !== 'GPU') throw error;
         await fallback(error);

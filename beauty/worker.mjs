@@ -6,7 +6,7 @@ self.onmessage = async ({ data }) => {
     if (data.bytes) {
       const { createDetector, restrictFetch } = await import('./detector.mjs');
       restrictFetch();
-      detector = await createDetector(data.bytes, notify);
+      detector = await createDetector(data.bytes, notify, data.delegate);
       self.postMessage({ delegate:detector.delegate });
     } else {
       const points = await detector.detect(data.image, data.stamp, data.test);

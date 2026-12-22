@@ -1,20 +1,27 @@
 import { describe } from './detector.mjs';
 
-export const version = 'beauty-spike v2';
+export const version = 'beauty-spike v3';
 
 export function createDiagnostics(video) {
   const created = performance.now();
-  const fallbacks = new Set();
+  const fallbacks = [];
   const recent = [];
   const d = {
     mode:video.requestVideoFrameCallback ? 'rVFC' : 'rAF',
     callbacks:0, frames:0, detections:0, skips:0, mediaTime:'尚無',
     delegate:'載入中', thread:'載入中', size:'尚無', average:0, drawMs:0, stride:1,
     lost:false, lastError:'無', lastDraw:0,
+    found:0, empty:0, pointCount:0, right:null, effects:null, highp:null, hasFace:false,
+    result(points) {
+      d.pointCount = points?.length || 0;
+      if (d.pointCount) d.found++;
+      else d.empty++;
+    },
     error(error) { d.lastError = describe(error); },
-    notify({ error, fallback, delegate, lost }) {
+    notify({ error, fallback, thread, delegate, lost }) {
       if (error) d.lastError = error;
-      if (fallback) fallbacks.add(fallback);
+      if (fallback) fallbacks.push(((performance.now()-created)/1000).toFixed(2)+'s '+fallback);
+      if (thread) d.thread = thread;
       if (delegate) d.delegate = delegate;
       if (lost) d.lost = true;
     },
@@ -26,8 +33,8 @@ export function createDiagnostics(video) {
     },
     summary() {
       const age = ((performance.now()-(d.lastDraw || created))/1000).toFixed(1)+'s';
-      return [d.mode, d.delegate, '畫 '+d.frames, '推 '+d.detections, '×'+d.stride,
-        (d.lastDraw ? '距上格 ' : '等待 ')+age, fallbacks.size ? '備援' : '', d.lastError !== '無' ? '⚠' : ''].filter(Boolean).join(' · ');
+      return [d.mode, d.delegate, d.hasFace ? '臉 有' : '臉 無', '畫 '+d.frames, '推 '+d.detections, '×'+d.stride,
+        (d.lastDraw ? '距上格 ' : '等待 ')+age, fallbacks.length ? '備援' : '', d.lastError !== '無' ? '⚠' : ''].filter(Boolean).join(' · ');
     },
     fields() {
       return {
@@ -36,8 +43,15 @@ export function createDiagnostics(video) {
         '最後 mediaTime':d.mediaTime, 'video.readyState':video.readyState, 'video.paused':video.paused,
         'videoWidth×videoHeight':video.videoWidth+'×'+video.videoHeight,
         '推論 delegate':d.delegate, '推論執行緒':d.thread, '推論尺寸':d.size,
+        '推論組合':d.thread+'+'+d.delegate, 'fragment highp 精度':d.highp ?? '未提供',
+        '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
+        '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
+        '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
+        '生效美膚':d.effects?.smooth ?? 0, activeEffects:!!d.effects,
+        '左眼倍率':(d.effects?.left.size ?? 1).toFixed(3), '右眼倍率':(d.effects?.right.size ?? 1).toFixed(3),
+        '左眼睜開倍率':(d.effects?.left.open ?? 1).toFixed(3), '右眼睜開倍率':(d.effects?.right.open ?? 1).toFixed(3),
         '推論平均 (ms)':d.average.toFixed(2), '繪製平均 (ms)':(d.drawMs/Math.max(1,d.frames)).toFixed(2),
-        '降頻倍率':d.stride, fallback:[...fallbacks].join('、') || '否',
+        '降頻倍率':d.stride, fallback:fallbacks.join('、') || '否', 'fallback 紀錄':fallbacks.slice(),
         'WebGL context 遺失':d.lost ? '是' : '否', '最後錯誤':d.lastError, userAgent:navigator.userAgent,
       };
     },

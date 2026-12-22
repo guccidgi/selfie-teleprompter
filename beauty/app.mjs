@@ -21,6 +21,7 @@ window.addEventListener('unhandledrejection', event => diagnostics?.error(event.
 window.__beauty = {
   EYES, ema, matchEyes, inverseEye,
   setLandmarkOverride(fn) { settings.override = fn; },
+  setDetectOverride(fn) { settings.detectOverride = fn; },
   setDetectDelay(ms) { settings.test.delay = ms; },
   setDetectError(message) { settings.test.error = message; },
   diagnostics() { return diagnostics.fields(); },
@@ -49,13 +50,14 @@ function update() {
   Object.assign(settings, {
     smooth:$('smooth').valueAsNumber, eye:$('eye').valueAsNumber, split, match,
     side:$('eye-match-side').value, left:pair('left'), right:pair('right'),
+    showPoints:$('show-landmarks').checked,
   });
   $('eye').parentElement.hidden = split || match;
   $('eye-split').disabled = match;
   $('separate').hidden = !split || match;
   $('side').hidden = !match;
 }
-for (const id of ['eye-split','eye-match','eye-match-side']) $(id).onchange = update;
+for (const id of ['eye-split','eye-match','eye-match-side','show-landmarks']) $(id).onchange = update;
 for (const [id, section] of [['eye-split','separate'], ['eye-match','side']]) {
   $(id).addEventListener('change', () => {
     if ($(id).checked) $(section).scrollIntoView({ block:'nearest' });
@@ -123,7 +125,8 @@ function measure(start, end, face) {
   stats.last = start;
 }
 
-const lines = fields => Object.entries(fields).map(([k,v]) => k + ': ' + v).join('\n');
+const lines = fields => Object.entries(fields).map(([k,v]) =>
+  k + ': ' + (Array.isArray(v) ? JSON.stringify(v) : v)).join('\n');
 $('copy-diagnostics').onclick = async () => {
   const text = lines(diagnostics.fields());
   const block = $('diagnostic-text');
@@ -169,11 +172,15 @@ $('start').onclick = async () => {
       }
     }, 500);
   }
+  let missingSince;
   function onFrame(start, end, face, enabled) {
     if (!current.model) return;
     if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = false;
     if (stats && recorder.state === 'recording') measure(start, end, face);
-    const status = !enabled || face ? '鏡像預覽' : '未偵測到臉';
+    if (!enabled || face) missingSince = undefined;
+    else missingSince ??= start;
+    const status = !enabled || face ? '鏡像預覽' :
+      start - missingSince >= 2000 ? '美顏沒有啟動：找不到臉' : '尋找臉部中';
     if ($('status').textContent !== status) $('status').textContent = status;
   }
   function onInference(start, ms) {
@@ -188,7 +195,7 @@ $('start').onclick = async () => {
     if (!d.lost) d.error(Error(message));
   }
   const current = pipeline = createPipeline({
-    video, canvas, settings, diagnostics:d, onReady, onFrame, onInference, onError,
+    video, canvas, overlay:$('landmarks'), settings, diagnostics:d, onReady, onFrame, onInference, onError,
   });
   try { await current.start(); }
   catch (e) { if (pipeline === current) home(e.message); }
@@ -215,7 +222,7 @@ function reportFields(blob, elapsed) {
     '推論 delegate':diagnostics.delegate, '模型載入 (ms)':Math.round(loadMs),
     ...Object.fromEntries(Object.entries(sliders).map(([id,label]) => [label,$(id).value])),
     '左右分開調':settings.split ? '開' : '關', '自動對齊':settings.match ? '開' : '關',
-    '要調整的眼':settings.side === 'left' ? '左眼' : '右眼',
+    '要補的那隻眼':settings.side === 'left' ? '左眼' : '右眼',
     '螢幕尺寸':screen.width+'×'+screen.height, devicePixelRatio, userAgent:navigator.userAgent,
   };
 }

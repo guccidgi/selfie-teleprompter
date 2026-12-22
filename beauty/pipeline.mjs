@@ -1,31 +1,46 @@
-import { createTracker } from './landmarks.mjs';
+import { createTracker, drawPoints } from './landmarks.mjs';
 import { createRenderer } from './shaders.mjs';
 import { loadInference } from './inference.mjs';
 
 function needsFace(s) {
   if (s.compare) return false;
-  return s.smooth || s.match || (s.split
+  return s.showPoints || s.smooth || s.match || (s.split
     ? s.left.size || s.right.size || s.left.open || s.right.open : s.eye);
 }
 
-export function createPipeline({ video, canvas, settings, diagnostics:d, onReady, onFrame, onInference, onError }) {
+export function createPipeline({ video, canvas, overlay, settings, diagnostics:d, onReady, onFrame, onInference, onError }) {
   let stream, renderer, model, videoId, frameId, watchdog, stopped = false, lost = false;
   const track = createTracker();
   let lastFrame, lastTime = -1, lastDetection = -Infinity, busy = false, failed = false, latest;
+  let consecutiveEmpty = 0, generation = 0;
   async function infer() {
     busy = true;
+    const session = generation, combo = model.combo;
     lastDetection = d.frames;
     const start = performance.now();
     lastTime = Math.max(Math.round(start), lastTime+1);
     d.detections++;
     try {
-      const raw = await model.detect(video, lastTime, settings.test);
+      const result = await model.detect(video, lastTime, settings.test);
       if (stopped) return;
-      latest = raw;
       d.size = model.size;
       const ms = performance.now()-start;
       d.sample(ms);
       onInference(start, ms);
+      // Don't count errors that already caused a delegate switch, or stale work.
+      if (session !== generation || !needsFace(settings) || combo !== model.combo) {
+        consecutiveEmpty = 0;
+        return;
+      }
+      // 僅供測試覆寫某個推論組合的回傳值；仍實際載入並執行該組合。
+      latest = settings.detectOverride ? settings.detectOverride(combo) :
+        settings.override ? settings.override() : result;
+      d.result(latest);
+      consecutiveEmpty = latest?.length ? 0 : consecutiveEmpty+1;
+      if (consecutiveEmpty === 30 && combo !== '主執行緒+CPU') {
+        consecutiveEmpty = 0;
+        await model.next();
+      }
     } catch (error) {
       if (stopped) return;
       d.error(error);
@@ -38,15 +53,25 @@ export function createPipeline({ video, canvas, settings, diagnostics:d, onReady
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     const start = performance.now();
     const enabled = model && needsFace(settings);
-    if (!enabled && !settings.compare) {
+    if (!enabled) {
+      if (lastDetection !== -Infinity) generation++;
+      consecutiveEmpty = 0;
       latest = null;
       failed = false;
       lastDetection = -Infinity;
     }
     // 僅供測試注入合成座標。正常預覽直接使用最近完成的一次推論。
-    const raw = settings.override ? settings.override() : latest;
+    const raw = enabled && settings.override ? settings.override() : latest;
     const face = track(raw, video.videoWidth, video.videoHeight, settings);
-    renderer.draw(video, face);
+    const active = face && (face.smooth || face.left.size !== 1 || face.right.size !== 1 ||
+      face.left.open !== 1 || face.right.open !== 1);
+    renderer.draw(video, active ? face : null);
+    d.hasFace = !!face;
+    d.effects = active ? face : null;
+    if (face) d.right = face.right;
+    if (settings.showPoints || !overlay.hidden) {
+      drawPoints(overlay, settings.showPoints && face?.points, canvas.width, canvas.height);
+    }
     const end = performance.now();
     d.drawMs += end-start;
     d.lastDraw = end;
@@ -107,6 +132,7 @@ export function createPipeline({ video, canvas, settings, diagnostics:d, onReady
     stopped = true;
     cancelLoop();
     canvas.removeEventListener('webglcontextlost', contextLost);
+    overlay.hidden = true;
     stream?.getTracks().forEach(t => t.stop());
     video.srcObject = null;
     model?.close();
@@ -121,6 +147,7 @@ export function createPipeline({ video, canvas, settings, diagnostics:d, onReady
     try {
       const gl = canvas.getContext('webgl2', { alpha:false, antialias:false, depth:false });
       if (!gl) throw Error('WebGL2 context unavailable');
+      d.highp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision;
       renderer = createRenderer(gl);
       canvas.addEventListener('webglcontextlost', contextLost);
     } catch (error) {
@@ -157,8 +184,6 @@ export function createPipeline({ video, canvas, settings, diagnostics:d, onReady
       throw Error('臉部模型載入失敗，請確認模型和 WebAssembly 檔案可用，重新整理後再試。');
     }
     if (stopped) return model.close();
-    d.delegate = model.delegate;
-    d.thread = model.thread;
   }
   return {
     start, close,

@@ -80,7 +80,7 @@ export function createTracker() {
   return (raw, width, height, options) => {
     const { smooth, eye, split, match, side, left, right } = options;
     const manual = split && (left.size || right.size || left.open || right.open);
-    if (!raw?.length || options.compare || !(smooth || match || (split ? manual : eye))) {
+    if (!raw?.length || options.compare || !(options.showPoints || smooth || match || (split ? manual : eye))) {
       points = previous = null;
       return null;
     }
@@ -99,6 +99,35 @@ export function createTracker() {
     }
     return { points, smooth, left: params('left'), right: params('right') };
   };
+}
+
+// This transparent layer shares the preview's CSS mirror, never its captureStream.
+export function drawPoints(layer, points, width, height) {
+  layer.hidden = !points;
+  if (!points) return;
+  if (layer.width !== width || layer.height !== height) {
+    layer.width = width;
+    layer.height = height;
+  }
+  const ctx = layer.getContext('2d');
+  ctx.clearRect(0,0,width,height);
+  const radius = Math.max(2, Math.min(width,height) / 175);
+  function dots(ids, color) {
+    ctx.beginPath();
+    for (const i of ids) {
+      const {x,y} = points[i];
+      ctx.moveTo(x+radius,y);
+      ctx.arc(x,y,radius,0,2*Math.PI);
+    }
+    ctx.strokeStyle = '#000a';
+    ctx.lineWidth = radius*.65;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  dots(oval, '#fff');
+  dots(EYES.left.outline, '#72f2c9');
+  dots(EYES.right.outline, '#ffcf65');
 }
 
 // Only the mask uses a smaller texture. Expand the exclusions before feathering.

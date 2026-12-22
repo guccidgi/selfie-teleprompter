@@ -74,8 +74,10 @@ async function open(mode = '') {
       let seed = 37;
       for (let i = 0; i < data.data.length; i += 4) {
         seed = seed * 16807 % 2147483647;
-        const v = 132 + seed % 42;
-        data.data.set([v, v, v, 255], i);
+        const noise = seed % 56 - 28;
+        const x = i/4 % c.width, y = Math.floor(i/4/c.width);
+        const hair = x >= 238 && x < 242 && y < 225;
+        data.data.set(hair ? [24,20,16,255] : [201 + noise, 151 + noise, 123 + noise, 255], i);
       }
       setInterval(() => ctx.putImageData(data, 0, 0), 60);
       return c.captureStream(20);
@@ -247,7 +249,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v2');
+  assert.equal(d['測試頁版本'], 'beauty-spike v3');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -292,7 +294,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v2'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v3'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -369,12 +371,122 @@ async function pixels(page) {
           right: region(130,300,60,32), left: region(290,300,60,32),
           face: region(150,410,180,70), outside: region(0,0,70,150),
           lip: region(215,541,50,16), brow: region(138,252,44,6),
-        all: region(0,0,w,h),
+          hair: region(238,150,4,60), all: region(0,0,w,h),
         }),
       });
     };
   }), undefined);
 }
+async function syntheticPoints(page) {
+  await page.evaluate(() => {
+    const p = Array.from({length:478}, () => ({x:.5,y:.5,z:0}));
+    function oval(ids,x,y,w,h,angle = 0) {
+      ids.forEach((id,i) => {
+        const a = angle + 2*Math.PI*i/ids.length;
+        p[id] = {x:(x+w*Math.cos(a))/480,y:(y+h*Math.sin(a))/800,z:0};
+      });
+    }
+    oval([10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109],240,400,190,300,-Math.PI/2);
+    oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,42,24);
+    oval([263,249,390,373,374,380,381,382,362,398,384,385,386,387,388,466],320,316,42,24);
+    oval([55,65,52,53,46,70,63,105,66,107],160,255,52,15);
+    oval([285,295,282,283,276,300,293,334,296,336],320,255,52,15);
+    oval([291,375,321,405,314,17,84,181,91,146,61,185,40,39,37,0,267,269,270,409],240,550,70,32);
+    window.points = p;
+    window.shrinkRight = () => {
+      oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,32,12);
+      __beauty.setLandmarkOverride(() => p);
+    };
+  });
+}
+
+async function emptyResultTests() {
+  const { page } = await open('texture');
+  await start(page);
+  await syntheticPoints(page);
+  await page.evaluate(() => {
+    window.attempts = {};
+    __beauty.setDetectOverride(combo => {
+      attempts[combo] = (attempts[combo] || 0) + 1;
+      return combo === 'Worker+CPU' ? [] : null;
+    });
+  });
+  const startTime = await page.evaluate(() => performance.now());
+  await page.fill('#eye','100');
+  const warning = '美顏沒有啟動：找不到臉';
+  await page.locator('#status').filter({hasText:warning}).waitFor({timeout:4000});
+  assert.ok(await page.evaluate(t => performance.now()-t >= 2000, startTime));
+  await page.waitForFunction(() => attempts['主執行緒+CPU'] >= 34);
+  const tries = await page.evaluate(() => attempts);
+  assert.deepEqual(Object.keys(tries),['Worker+GPU','Worker+CPU','主執行緒+CPU']);
+  assert.equal(tries['Worker+GPU'],30);
+  assert.equal(tries['Worker+CPU'],30);
+  const d = await diagnostics(page);
+  assert.equal(d['推論組合'],'主執行緒+CPU');
+  assert.equal(d['找到臉次數'],'0');
+  assert.ok(+d['空結果次數'] >= 94);
+  assert.equal(d.activeEffects,'false');
+  // The rVFC watchdog may also fire during a slow CPU initialization.
+  const history = JSON.parse(d['fallback 紀錄']).filter(entry => entry.includes('Worker+'));
+  assert.equal(history.length,2,d['fallback 紀錄']);
+  assert.match(history[0],/Worker\+GPU → Worker\+CPU/);
+  assert.match(history[1],/Worker\+CPU → 主執行緒\+CPU/);
+  assert.equal(await page.textContent('#status'),warning);
+  await shot(page,'no-face');
+  await page.evaluate(() => __beauty.setDetectOverride(() => points));
+  await page.waitForFunction(() => __beauty.diagnostics().activeEffects);
+  assert.equal(await page.textContent('#status'),'鏡像預覽');
+  assert.ok((await pixels(page)).right.changed > 500);
+  await page.context().close();
+  console.log('通過 T6、T10：連續空結果依序切換、停在主執行緒 CPU、無臉提示與恢復',tries,d['fallback 紀錄']);
+
+  const {page:recovered} = await open('texture');
+  await start(recovered);
+  await syntheticPoints(recovered);
+  await recovered.evaluate(() => __beauty.setDetectOverride(combo => combo === 'Worker+GPU' ? [] : points));
+  await recovered.fill('#eye','100');
+  await recovered.fill('#smooth','80');
+  await recovered.waitForFunction(() => __beauty.diagnostics()['找到臉次數'] >= 31);
+  const info = await diagnostics(recovered);
+  assert.equal(info['推論組合'],'Worker+CPU');
+  assert.equal(info['空結果次數'],'30');
+  assert.equal(JSON.parse(info['fallback 紀錄']).filter(entry => entry.includes('Worker+')).length,1);
+  assert.equal(info['最近一次特徵點數'],'478');
+  assert.equal(info['右眼中心 (px)'],'160.0, 316.0');
+  assert.equal(info['右眼寬度 (px)'],'84.0');
+  assert.equal(info['生效美膚'],'80');
+  assert.equal(info['左眼倍率'],'1.250');
+  assert.equal(info['右眼倍率'],'1.250');
+  assert.equal(info.activeEffects,'true');
+  assert.ok(+info['fragment highp 精度'] > 0);
+  assert.match(await recovered.textContent('#diagnostics'), /臉 有/);
+  assert.ok((await pixels(recovered)).right.changed > 500);
+  console.log('通過 T6、T7：Worker+CPU 恢復 478 點，效果生效並留在該組合，平均繪製 ms',info['繪製平均 (ms)']);
+
+  await recovered.fill('#eye','0');
+  await recovered.fill('#smooth','0');
+  await recovered.click('#advanced summary');
+  assert.ok(!await recovered.isChecked('#show-landmarks'));
+  await recovered.check('#show-landmarks');
+  await recovered.waitForFunction(() => {
+    const c = document.querySelector('#landmarks');
+    const pixel = (x,y) => c.getContext('2d').getImageData(x,y,1,1).data[3];
+    return pixel(118,316) && pixel(362,316) && pixel(240,100);
+  });
+  assert.ok(await recovered.isVisible('#landmarks'));
+  assert.ok(await recovered.evaluate(() => {
+    const layer = document.querySelector('#landmarks'), preview = document.querySelector('#preview');
+    return layer.width === preview.width && layer.height === preview.height &&
+      getComputedStyle(layer).transform === getComputedStyle(preview).transform;
+  }));
+  assert.ok((await pixels(recovered)).all.max <= 2, '特徵點不可畫入錄影畫布');
+  await shot(recovered,'points');
+  await recovered.uncheck('#show-landmarks');
+  await recovered.locator('#landmarks').waitFor({state:'hidden'});
+  await recovered.context().close();
+  console.log('通過 T9：預覽有眼睛與輪廓點，錄影畫布維持原圖');
+}
+
 async function textureTest() {
   const { page } = await open('texture');
   await page.evaluate(async () => {
@@ -394,26 +506,8 @@ async function textureTest() {
   });
   await start(page);
   assert.deepEqual(await page.evaluate(() => delegates), ['GPU','CPU']);
-  await page.evaluate(() => {
-    const p = Array.from({length:478}, () => ({x:.5,y:.5,z:0}));
-    function oval(ids,x,y,w,h,angle = 0) {
-      ids.forEach((id,i) => {
-        const a = angle + 2*Math.PI*i/ids.length;
-        p[id] = {x:(x+w*Math.cos(a))/480,y:(y+h*Math.sin(a))/800,z:0};
-      });
-    }
-    oval([10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109],240,400,190,300,-Math.PI/2);
-    oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,42,24);
-    oval([263,249,390,373,374,380,381,382,362,398,384,385,386,387,388,466],320,316,42,24);
-    oval([55,65,52,53,46,70,63,105,66,107],160,255,52,15);
-    oval([285,295,282,283,276,300,293,334,296,336],320,255,52,15);
-    oval([291,375,321,405,314,17,84,181,91,146,61,185,40,39,37,0,267,269,270,409],240,550,70,32);
-    __beauty.setLandmarkOverride(() => p);
-    window.shrinkRight = () => {
-      oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,32,12);
-      __beauty.setLandmarkOverride(() => p);
-    };
-  });
+  await syntheticPoints(page);
+  await page.evaluate(() => __beauty.setLandmarkOverride(() => points));
   const slider = (id, value) => page.locator('#'+id).fill(String(value));
   assert.ok((await pixels(page)).all.max <= 2);
   await slider('eye',100);
@@ -440,9 +534,11 @@ async function textureTest() {
   await slider('eye',0);
   await slider('smooth',100);
   r = await pixels(page);
-  assert.ok(r.face.before > 0 && r.face.after < .85*r.face.before, JSON.stringify(r));
-  for (const k of ['outside','lip','brow','left','right']) assert.ok(r[k].max <= 2, k);
+  assert.ok(r.face.before > 0 && r.face.after <= .5*r.face.before, JSON.stringify(r));
+  console.log('通過 T8：膚色雜訊區域相鄰像素差下降', (100*(1-r.face.after/r.face.before)).toFixed(1)+'%');
+  for (const k of ['outside','lip','brow','left','right','hair']) assert.ok(r[k].max <= 2, k+' '+r[k].max);
   await slider('smooth',0);
+  assert.ok((await pixels(page)).all.max <= 2);
   await page.evaluate(() => shrinkRight());
   await page.check('#eye-match');
   await page.selectOption('#eye-match-side','right');
@@ -464,7 +560,7 @@ async function textureTest() {
   assert.ok((await pixels(page)).right.changed > 500);
   await page.locator('#report').filter({ hasText:'回放尺寸: 480×800' }).waitFor();
   const report = await page.innerText('#report');
-  for (const line of ['推論 delegate: CPU','美膚: 100','自動對齊: 開','要調整的眼: 右眼']) {
+  for (const line of ['推論 delegate: CPU','美膚: 100','自動對齊: 開','要補的那隻眼: 右眼']) {
     assert.ok(report.split('\n').includes(line), report);
   }
   await page.click('#share');
@@ -518,10 +614,10 @@ async function cameraTest() {
   }));
   for (const key of ['userAgent','螢幕尺寸','devicePixelRatio','實際 track 寬度','實際 track 高度',
     '實際 track fps','canvas 尺寸','模型載入 (ms)','美膚','眼睛大小','左右分開調','左眼大小','右眼大小',
-    '左眼睜開程度','右眼睜開程度','自動對齊','要調整的眼','處理格數','平均 fps','最慢一格 (ms)',
+    '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v2');
+  assert.equal(fields['測試頁版本'],'beauty-spike v3');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -544,6 +640,7 @@ try {
   await once(server,'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  await emptyResultTests();
   await loopTests();
   await inferenceTests();
   await cameraTest();
