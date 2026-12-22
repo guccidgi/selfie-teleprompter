@@ -36,12 +36,18 @@ button:disabled { opacity:.55 }
 #home small { text-align:center; color:var(--muted); font-size:14px }
 #error { color:#ffd29c; text-align:center }
 #error:empty { display:none }
-#source { position:fixed; opacity:0; pointer-events:none; width:1px; height:1px }
+#source { position:fixed; inset:0; pointer-events:none; width:100%; height:100%; object-fit:cover }
 html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #studio,#preview { position:fixed; inset:0; width:100%; height:100dvh; background:black }
 #preview { transform:scaleX(-1); object-fit:cover }
-#hud { position:absolute; top:calc(14px + var(--top)); left:14px; right:14px }
-#hud > * { background:#090d12d9; padding:6px 13px; border-radius:24px; font-size:14px; font-variant-numeric:tabular-nums }
+#hud { position:absolute; top:calc(8px + var(--top)); left:10px; right:10px; font-variant-numeric:tabular-nums }
+#hud .row { gap:4px }
+#hud .row > * { background:#090d12d9; padding:6px 9px; border-radius:24px; font-size:13px }
+#diagnostics { width:fit-content; max-width:100%; border-radius:10px; padding:3px 7px; margin-top:3px;
+  font-size:clamp(10px,2.85vw,12px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:#090d12aa }
+#diagnostic-text { padding:12px; background:#11161bf5; border-radius:12px; white-space:pre-wrap;
+  overflow-wrap:anywhere; overflow:auto; max-height:42dvh; -webkit-user-select:text; user-select:text }
+#camera-error { background:#090d12d9; color:#ffd29c }
 #fps { color:var(--mint) }
 #dock { position:absolute; bottom:0; width:min(100%,500px); left:50%; transform:translateX(-50%);
   display:flex; flex-direction:column; gap:8px; max-height:calc(38dvh - 1px);
@@ -79,7 +85,6 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
 </style>
 </head>
 <body>
-<video id="source" playsinline muted aria-hidden="true"></video>
 <main id="home">
   <header><img width="48" height="48" src="./apple-touch-icon.png" alt=""><h1>自拍美顏測試</h1></header>
   <article>
@@ -92,8 +97,15 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
   <small>所有處理都在這台裝置上完成，影片不會上傳。</small>
 </main>
 <section id="studio" hidden>
+  <video id="source" playsinline muted autoplay aria-hidden="true"></video>
   <canvas id="preview"></canvas>
-  <div class="row" id="hud"><span id="fps">– fps</span><span id="status">預覽鏡像</span><button id="close">關閉相機</button></div>
+  <div id="hud">
+    <div class="row"><span id="fps">– fps</span><span id="status">鏡像預覽</span>
+      <button id="copy-diagnostics">複製診斷</button><button id="close">關閉相機</button></div>
+    <p id="diagnostics"></p>
+    <p id="camera-error" role="alert"></p>
+    <pre id="diagnostic-text" hidden></pre>
+  </div>
   <div id="dock">
     <div id="panel">
       <div id="basic"></div>

@@ -1,14 +1,9 @@
 import { createPipeline } from './pipeline.mjs';
 import { EYES, ema, matchEyes, inverseEye } from './landmarks.mjs';
+import { createDiagnostics, version } from './diagnostics.mjs';
+import { restrictFetch } from './detector.mjs';
 
-// tasks-vision 1.5.0 flushes usage logs via fetch even on close(). Reject
-// before dispatch, with CSP as a backstop. Keep this policy on the spike page.
-const localFetch = window.fetch.bind(window);
-window.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
-  if (url.origin !== location.origin) return Promise.reject(new TypeError('僅允許同源請求'));
-  return localFetch(input, init);
-};
+restrictFetch();
 
 const $ = id => document.getElementById(id);
 const seconds = Number(new URLSearchParams(location.search).get('seconds'));
@@ -18,9 +13,18 @@ const candidates = [
   'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
 ];
-const settings = {};
+const settings = { test:{} };
+let diagnostics;
+window.addEventListener('error', event => diagnostics?.error(event.error || Error(event.message)));
+window.addEventListener('unhandledrejection', event => diagnostics?.error(event.reason));
 // 僅供這張測試頁的自動化測試使用。傳入 null 可恢復模型輸出。
-window.__beauty = { EYES, ema, matchEyes, inverseEye, setLandmarkOverride(fn) { settings.override = fn; } };
+window.__beauty = {
+  EYES, ema, matchEyes, inverseEye,
+  setLandmarkOverride(fn) { settings.override = fn; },
+  setDetectDelay(ms) { settings.test.delay = ms; },
+  setDetectError(message) { settings.test.error = message; },
+  diagnostics() { return diagnostics.fields(); },
+};
 
 const sliders = {
   smooth:'美膚', eye:'眼睛大小', 'eye-left':'左眼大小', 'open-left':'左眼睜開程度',
@@ -108,58 +112,99 @@ function home(message = '') {
 $('close').onclick = () => home();
 window.addEventListener('pagehide', () => { if (pipeline) home(); });
 
-function measure(start, inferred, end, face) {
+function measure(start, end, face) {
   const elapsed = end - start;
   stats.frames++;
-  stats.infer += inferred - start;
-  stats.draw += end - inferred;
+  stats.draw += elapsed;
   stats.max = Math.max(stats.max, elapsed);
   if (elapsed > 40) stats.slow++;
   if (!face) stats.missing++;
   if (stats.last && start - stats.last > 40) stats.gaps++;
   stats.last = start;
 }
+
+const lines = fields => Object.entries(fields).map(([k,v]) => k + ': ' + v).join('\n');
+$('copy-diagnostics').onclick = async () => {
+  const text = lines(diagnostics.fields());
+  const block = $('diagnostic-text');
+  if (!block.hidden) {
+    block.hidden = true;
+    $('copy-diagnostics').textContent = '複製診斷';
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    $('copy-diagnostics').textContent = '已複製';
+    setTimeout(() => { if (block.hidden) $('copy-diagnostics').textContent = '複製診斷'; }, 1200);
+  } catch (error) {
+    diagnostics.error(error);
+    block.textContent = '請長按選取診斷文字。\n' + text;
+    block.hidden = false;
+    $('copy-diagnostics').textContent = '收合診斷';
+  }
+};
 $('start').onclick = async () => {
-  $('error').textContent = '';
+  $('error').textContent = $('camera-error').textContent = '';
+  $('diagnostic-text').hidden = true;
+  $('copy-diagnostics').textContent = '複製診斷';
   $('start').disabled = true;
   $('start').textContent = '正在開啟相機與載入模型…';
   $('fps').textContent = '– fps';
+  $('status').textContent = '載入中';
   record.textContent = '錄 ' + duration + ' 秒';
-  let frames = 0, time, lastStatus;
-  function onFrame(start, inferred, end, face) {
-    if (!time) {
-      time = start;
-      show('studio');
-      record.disabled = false;
-      fpsTimer = setInterval(() => {
-        const now = performance.now();
-        $('fps').textContent = (frames * 1000 / (now-time)).toFixed(1) + ' fps';
-        frames = 0;
+  const video = $('source');
+  const d = diagnostics = createDiagnostics(video);
+  function onReady() {
+    show('studio');
+    let time = performance.now(), frames = 0;
+    $('diagnostics').textContent = d.summary();
+    // Independent of the camera loop, including before its first callback.
+    fpsTimer = setInterval(() => {
+      const now = performance.now();
+      $('diagnostics').textContent = d.summary();
+      if (now-time >= 950) {
+        $('fps').textContent = ((d.frames-frames)*1000/(now-time)).toFixed(1) + ' fps';
         time = now;
-      }, 1000);
+        frames = d.frames;
+      }
+    }, 500);
+  }
+  function onFrame(start, end, face, enabled) {
+    if (!current.model) return;
+    if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = false;
+    if (stats && recorder.state === 'recording') measure(start, end, face);
+    const status = !enabled || face ? '鏡像預覽' : '未偵測到臉';
+    if ($('status').textContent !== status) $('status').textContent = status;
+  }
+  function onInference(start, ms) {
+    if (stats && start >= stats.started && recorder.state === 'recording') {
+      stats.infer += ms;
+      stats.detections++;
     }
-    frames++;
-    if (stats && recorder.state === 'recording') measure(start, inferred, end, face);
-    const status = face ? '鏡像預覽' : '未偵測到臉';
-    if (lastStatus !== status) $('status').textContent = lastStatus = status;
+  }
+  function onError(message) {
+    $('camera-error').textContent = message;
+    record.disabled = true;
+    if (!d.lost) d.error(Error(message));
   }
   const current = pipeline = createPipeline({
-    video:$('source'), canvas, settings, onFrame, onError:home,
+    video, canvas, settings, diagnostics:d, onReady, onFrame, onInference, onError,
   });
   try { await current.start(); }
   catch (e) { if (pipeline === current) home(e.message); }
 };
 
 function reportFields(blob, elapsed) {
-  const camera = pipeline.camera, { delegate, loadMs } = pipeline.model;
+  const camera = pipeline.camera, { loadMs } = pipeline.model;
   const { frames, max, infer, draw, slow, gaps, missing } = stats;
   const mean = n => (n / Math.max(frames,1)).toFixed(2);
   return {
-    '測試頁版本':'beauty-spike v1',
+    '測試頁版本':version,
+    '迴圈模式':diagnostics.mode, '降頻倍率':diagnostics.stride, '推論次數':stats.detections,
     '回放尺寸':'讀取中…',
     '平均 fps':(frames/elapsed).toFixed(2),
     '處理格數':frames, '最慢一格 (ms)':max.toFixed(2),
-    '推論平均 (ms)':mean(infer), '繪製平均 (ms)':mean(draw),
+    '推論平均 (ms)':(infer/Math.max(stats.detections,1)).toFixed(2), '繪製平均 (ms)':mean(draw),
     '超過 40 ms 格數':slow, '超過 40 ms 比例':mean(100*slow)+'%',
     '相鄰格間隔超過 40 ms 次數':gaps,
     '沒偵測到臉的格數':missing,
@@ -167,7 +212,7 @@ function reportFields(blob, elapsed) {
     '平均位元率 (Mbps)':(blob.size * 8 / elapsed / 1e6).toFixed(3),
     '實際 track 寬度':camera.width ?? canvas.width, '實際 track 高度':camera.height ?? canvas.height,
     '實際 track fps':camera.frameRate ?? '未提供', 'canvas 尺寸':canvas.width+'×'+canvas.height,
-    '推論 delegate':delegate, '模型載入 (ms)':Math.round(loadMs),
+    '推論 delegate':diagnostics.delegate, '模型載入 (ms)':Math.round(loadMs),
     ...Object.fromEntries(Object.entries(sliders).map(([id,label]) => [label,$(id).value])),
     '左右分開調':settings.split ? '開' : '關', '自動對齊':settings.match ? '開' : '關',
     '要調整的眼':settings.side === 'left' ? '左眼' : '右眼',
@@ -182,10 +227,10 @@ function finish(blob, elapsed) {
   save.href = URL.createObjectURL(blob);
   file = new File([blob], save.download, { type:blob.type.split(';')[0] });
   $('share').hidden = true;
-  try { $('share').hidden = !(navigator.share && navigator.canShare?.({ files:[file] })); } catch {}
+  try { $('share').hidden = !(navigator.share && navigator.canShare?.({ files:[file] })); } catch (error) { diagnostics.error(error); }
   $('feedback').textContent = '';
   function render() {
-    $('report').textContent = Object.entries(fields).map(([k,v]) => k + ': ' + v).join('\n');
+    $('report').textContent = lines(fields);
   }
   render();
   show('result');
@@ -203,7 +248,10 @@ function finish(blob, elapsed) {
 
 record.onclick = () => {
   record.disabled = $('close').disabled = true;
-  const fail = () => home('錄影失敗，請確認瀏覽器支援畫布錄影，再重新開啟相機。');
+  const fail = error => {
+    diagnostics.error(error?.error || error || Error('沒有錄到影片'));
+    home('錄影失敗，請確認瀏覽器支援畫布錄影，再重新開啟相機。');
+  };
   try {
     const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
     const options = { videoBitsPerSecond:16000000 };
@@ -221,7 +269,7 @@ record.onclick = () => {
     };
     recorder.start(1000);
     const started = performance.now();
-    stats = { frames:0, max:0, infer:0, draw:0, slow:0, missing:0, gaps:0 };
+    stats = { started, detections:0, frames:0, max:0, infer:0, draw:0, slow:0, missing:0, gaps:0 };
     function tick() {
       record.textContent = '剩下 ' + Math.max(0, Math.ceil(duration - (performance.now()-started)/1000)) + ' 秒';
     }
@@ -233,7 +281,7 @@ record.onclick = () => {
       record.textContent = '處理中…';
       if (recorder.state !== 'inactive') recorder.stop();
     }, duration * 1000);
-  } catch { fail(); }
+  } catch (error) { fail(error); }
 };
 $('retry').onclick = () => {
   clearTimeout(timer);
@@ -248,11 +296,11 @@ $('retry').onclick = () => {
 };
 $('share').onclick = async () => {
   try { await navigator.share({ files:[file] }); }
-  catch (e) { if (e.name !== 'AbortError') $('feedback').textContent = '無法分享，請改用下載。'; }
+  catch (e) { diagnostics.error(e); if (e.name !== 'AbortError') $('feedback').textContent = '無法分享，請改用下載。'; }
 };
 $('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText($('report').textContent);
     $('feedback').textContent = '已複製完整報告。';
-  } catch { $('feedback').textContent = '請長按下方報告，選取文字後複製。'; }
+  } catch (error) { diagnostics.error(error); $('feedback').textContent = '請長按下方報告，選取文字後複製。'; }
 };

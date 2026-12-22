@@ -46,11 +46,21 @@ async function open(mode = '') {
     if (m.type() === 'error' && !(mode === 'missing' && m.text().includes('404'))) errors.push(m.text());
   });
   const assets = [];
-  page.on('response', r => {
+  context.on('response', r => {
     if (r.url().includes('/vendor/')) assets.push([new URL(r.url()).pathname, r.status()]);
   });
   await page.addInitScript(mode => {
     window.calls = [];
+    window.draws = 0;
+    if (mode === 'constant' || mode === 'silent') {
+      const proto = HTMLVideoElement.prototype;
+      const request = proto.requestVideoFrameCallback;
+      proto.requestVideoFrameCallback = function(callback) {
+        window.firstRequest ??= performance.now();
+        if (mode === 'silent' || window.stall) return 0;
+        return request.call(this, (now, meta) => callback(now, { ...meta, mediaTime:0 }));
+      };
+    }
     const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async constraints => {
       calls.push(constraints);
@@ -91,6 +101,10 @@ async function open(mode = '') {
     const draw = WebGL2RenderingContext.prototype.drawArrays;
     WebGL2RenderingContext.prototype.drawArrays = function(...args) {
       draw.apply(this, args);
+      if (this.canvas.id === 'preview') {
+        window.firstDraw ??= performance.now();
+        draws++;
+      }
       if (this.canvas.id === 'preview' && window.sample) {
         const sample = window.sample;
         window.sample = null;
@@ -208,6 +222,118 @@ async function start(page) {
   await page.waitForFunction(() => !document.querySelector('#record').disabled || document.querySelector('#error').textContent);
   assert.equal(await page.textContent('#error'), '');
 }
+
+async function diagnostics(page) {
+  await page.click('#copy-diagnostics');
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  return Object.fromEntries(text.split('\n').map(line => line.split(/: (.*)/s)));
+}
+
+async function loopTests() {
+  const { page } = await open('constant');
+  await start(page);
+  const counts = await page.evaluate(async () => {
+    const a = draws;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const b = draws;
+    await new Promise(resolve => setTimeout(resolve, 950));
+    return [b-a, draws-b];
+  });
+  assert.ok(counts.every(n => n > 0) && counts[0]+counts[1] > 20, '固定 mediaTime 時每段繪製格數 ' + counts);
+  await page.click('#toggle');
+  assert.ok(await page.isVisible('#diagnostics'));
+  assert.ok(await page.isVisible('#copy-diagnostics'));
+  let d = await diagnostics(page);
+  for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
+    'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
+    '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
+  assert.equal(d['測試頁版本'], 'beauty-spike v2');
+  assert.equal(d['迴圈模式'], 'rVFC');
+  assert.equal(d['最後 mediaTime'], '0');
+  assert.equal(d['推論次數'], '0');
+  assert.ok(+d['繪製格數'] > 20 && +d['rVFC 回呼數'] >= +d['繪製格數']);
+  console.log('通過 T1、T4：固定 mediaTime 仍繪製、全關零推論、面板收合仍可複製診斷', counts);
+  await page.evaluate(() => { window.stall = true; });
+  await page.locator('#diagnostics').filter({ hasText:'rAF' }).waitFor({ timeout:2500 });
+  assert.match((await diagnostics(page)).fallback, /rAF/);
+  const frozen = await page.evaluate(() => {
+    document.querySelector('#preview').dispatchEvent(new WebGLContextEvent('webglcontextlost', {
+      statusMessage:'模擬預覽中斷',
+    }));
+    return draws;
+  });
+  await page.waitForFunction(() => document.querySelector('#fps').textContent === '0.0 fps');
+  const line = await page.textContent('#diagnostics');
+  await page.waitForFunction(old => document.querySelector('#diagnostics').textContent !== old, line, {timeout:1500});
+  assert.equal(await page.evaluate(() => draws), frozen);
+  const lost = await diagnostics(page);
+  assert.equal(lost['WebGL context 遺失'],'是');
+  assert.match(lost['最後錯誤'], /模擬預覽中斷/);
+  await shot(page,'stalled');
+  await page.context().close();
+
+  const { page:silent } = await open('silent');
+  await start(silent);
+  const delay = await silent.evaluate(() => firstDraw - firstRequest);
+  assert.ok(delay >= 450 && delay < 850, '無回呼切換延遲 ' + delay);
+  d = await diagnostics(silent);
+  assert.equal(d['迴圈模式'], 'rAF');
+  assert.equal(d['rVFC 回呼數'], '0');
+  assert.match(d.fallback, /rAF/);
+  const before = await silent.evaluate(() => {
+    const v = document.querySelector('#source');
+    v.getVideoPlaybackQuality = () => ({ totalVideoFrames:1 });
+    Object.defineProperty(v,'currentTime',{ get:() => 0 });
+    return draws;
+  });
+  await silent.waitForFunction(n => draws >= n+4, before, { timeout:2000 });
+  assert.ok(+(await diagnostics(silent))['重複略過數'] > 0);
+  await silent.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
+  });
+  await silent.click('#copy-diagnostics');
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v2'}).waitFor();
+  await shot(silent,'manual-copy');
+  await silent.context().close();
+  console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
+}
+
+async function inferenceTests() {
+  const { page } = await open();
+  await start(page);
+  const strides = await page.evaluate(async () => {
+    const { createDiagnostics } = await import('./beauty/diagnostics.mjs');
+    const d = createDiagnostics(document.querySelector('#source'));
+    return [22,23,45,46,90,91,46,23,10].map(ms => {
+      for (let i=0; i<6; i++) d.sample(ms);
+      return d.stride;
+    });
+  });
+  assert.deepEqual(strides,[1,2,2,3,3,4,3,2,1]);
+  await page.evaluate(() => __beauty.setDetectDelay(120));
+  const before = await page.evaluate(() => draws);
+  await page.fill('#smooth','50');
+  await page.waitForFunction(() => __beauty.diagnostics()['推論次數'] >= 6, null, { timeout:6000 });
+  const { frames, d } = await page.evaluate(() => ({ frames:draws, d:__beauty.diagnostics() }));
+  assert.equal(+d['降頻倍率'],4);
+  assert.ok(+d['推論平均 (ms)'] >= 120);
+  assert.ok(frames-before > +d['推論次數']*2, JSON.stringify(d));
+  assert.equal(d['推論尺寸'], '480×270');
+  assert.equal(d['推論執行緒'], 'Worker');
+  await shot(page,'slow');
+  console.log('通過 T3：慢推論自動降頻', frames-before, '格，推論', d['推論次數'], '次');
+  await page.evaluate(() => {
+    __beauty.setDetectDelay(0);
+    __beauty.setDetectError('測試推論異常');
+  });
+  await page.waitForFunction(() => __beauty.diagnostics()['最後錯誤'].includes('測試推論異常'));
+  const failure = await diagnostics(page);
+  assert.match(failure['最後錯誤'], /Error: 測試推論異常/);
+  assert.match(failure.fallback, /GPU.*CPU/);
+  await page.waitForFunction(n => draws > n + 3, +failure['繪製格數']);
+  await page.context().close();
+  console.log('通過 T5：推論錯誤保留原始訊息和 CPU 切換紀錄，預覽繼續');
+}
 async function pixels(page) {
   return page.evaluate(() => new Promise(resolve => {
     window.sample = canvas => {
@@ -252,6 +378,8 @@ async function pixels(page) {
 async function textureTest() {
   const { page } = await open('texture');
   await page.evaluate(async () => {
+    // Exercise the no-worker path and its GPU -> CPU recovery.
+    window.Worker = undefined;
     const { FaceLandmarker } = await import('./vendor/mediapipe/vision_bundle.mjs');
     const create = FaceLandmarker.createFromOptions.bind(FaceLandmarker);
     window.delegates = [];
@@ -393,7 +521,10 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要調整的眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v1');
+  assert.equal(fields['測試頁版本'],'beauty-spike v2');
+  assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
+  assert.equal(fields['推論次數'],'0');
+  assert.equal(fields['降頻倍率'],'1');
   assert.match(fields['推論 delegate'],/^(GPU|CPU)$/);
   assert.equal(fields['回放尺寸'],info.w+'×'+info.h);
   assert.equal(+fields['檔案大小 (bytes)'],result.size);
@@ -413,6 +544,8 @@ try {
   await once(server,'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  await loopTests();
+  await inferenceTests();
   await cameraTest();
   await textureTest();
   console.log('通過：紋理、雙眼與單眼形變、按住看原圖、美膚遮罩與無臉還原');
