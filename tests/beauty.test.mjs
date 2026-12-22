@@ -74,11 +74,38 @@ async function open(mode = '') {
         setInterval(() => ctx.fillRect(0,0,c.width,c.height), 33);
         return c.captureStream(30);
       }
-      if (mode !== 'texture') return get(constraints);
+      if (mode !== 'texture' && mode !== 'grid') return get(constraints);
       const c = document.createElement('canvas');
       c.width = 480;
       c.height = 800;
       const ctx = c.getContext('2d');
+      if (mode === 'grid') {
+        // Flat patches with independent contrast bars and registration marks.
+        ctx.fillStyle = '#cd9c80';
+        ctx.fillRect(0,0,480,800);
+        ctx.fillStyle = '#a06f53';
+        ctx.fillRect(168,154,144,4);
+        ctx.fillRect(138,252,204,4);
+        ctx.fillRect(210,545,60,4);
+        ctx.fillRect(208,442,64,4);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#a06f53';
+        for (const sign of [-1,1]) {
+          ctx.beginPath();
+          ctx.moveTo(240+sign*55,462);
+          ctx.lineTo(240+sign*84,535);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#191919';
+        ctx.fillRect(238,0,4,110);
+        for (const [x,y] of [[135,422],[345,422],[175,681],[305,681],[160,318],[320,318],[240,550],[240,765],[40,430]]) {
+          ctx.fillRect(x-6,y-1,12,2);
+          ctx.fillRect(x-1,y-6,2,12);
+        }
+        const grid = ctx.getImageData(0,0,480,800);
+        setInterval(() => ctx.putImageData(grid,0,0), 50);
+        return c.captureStream(20);
+      }
       const data = ctx.createImageData(c.width, c.height);
       let seed = 37;
       for (let i = 0; i < data.data.length; i += 4) {
@@ -273,7 +300,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v4');
+  assert.equal(d['測試頁版本'], 'beauty-spike v5');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -330,7 +357,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v4'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v5'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -385,8 +412,8 @@ async function inferenceTests() {
   await page.context().close();
   console.log('通過 T5：推論錯誤保留原始訊息和 CPU 切換紀錄，預覽繼續');
 }
-async function pixels(page) {
-  return page.evaluate(() => new Promise(resolve => {
+async function pixels(page, grid = false) {
+  return page.evaluate(grid => new Promise(resolve => {
     window.sample = canvas => {
       const { width:w, height:h } = canvas;
       const c = document.createElement('canvas');
@@ -414,7 +441,38 @@ async function pixels(page) {
         }
         return { max, before, after, changed, peak };
       }
+      function mark(image,x,y) {
+        let sx = 0, sy = 0, weight = 0;
+        for (let j=y-14;j<y+14;j++) for (let i=x-14;i<x+14;i++) {
+          const darkness = Math.max(0,140-image[(j*w+i)*4+1]);
+          sx += (i+.5)*darkness;
+          sy += (j+.5)*darkness;
+          weight += darkness;
+        }
+        return [sx/weight,sy/weight];
+      }
+      function contrast(image,line) {
+        const luma = (x,y) => {
+          const n = (y*w+x)*4;
+          return .299*image[n]+.587*image[n+1]+.114*image[n+2];
+        };
+        let sum = 0;
+        for (let i=0;i<48;i++) {
+          const [x,y,dx,dy] = line(i);
+          sum += .5*(luma(x+dx,y+dy)+luma(x-dx,y-dy))-luma(x,y);
+        }
+        return sum/48;
+      }
+      const fold = sign => i => [Math.floor(240+sign*(55+(12.5+i)*29/73)),474+i,12,0];
       resolve({
+        ...(grid && {
+          cheek: [a,b].map(image => [mark(image,135,422),mark(image,345,422)]),
+          jaw: [a,b].map(image => [mark(image,175,681),mark(image,305,681)]),
+          background:region(40,758,400,40), sideGrid:region(30,420,20,20), hairline:region(238,20,4,90), nose:region(208,442,64,4),
+          folds: [-1,1].map(sign => [a,b].map(image => contrast(image,fold(sign)))),
+          lines:[a,b].map(image => contrast(image,i => [190+2*i,155,0,12])),
+          temple:region(100,200,280,65), upperLip:region(180,535,120,30),
+        }),
         center: region((w>>1)-50,(h>>1)-50,100,100),
         ...(w === 480 && {
           right: region(130,300,60,32), left: region(290,300,60,32),
@@ -425,7 +483,7 @@ async function pixels(page) {
         }),
       });
     };
-  }), undefined);
+  }), grid);
 }
 async function syntheticPoints(page) {
   await page.evaluate(() => {
@@ -442,12 +500,73 @@ async function syntheticPoints(page) {
     oval([55,65,52,53,46,70,63,105,66,107],160,255,52,15);
     oval([285,295,282,283,276,300,293,334,296,336],320,255,52,15);
     oval([291,375,321,405,314,17,84,181,91,146,61,185,40,39,37,0,267,269,270,409],240,550,70,32);
+    p[98] = {x:200/480,y:445/800};
+    p[327] = {x:280/480,y:445/800};
+    p[2] = {x:.5,y:460/800};
     window.points = p;
     window.shrinkRight = () => {
       oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,32,12);
       __beauty.setLandmarkOverride(() => p);
     };
   });
+}
+
+const additions = { cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴' };
+
+async function newEffectsTest() {
+  const { page } = await open('grid');
+  await start(page);
+  await syntheticPoints(page);
+  await page.evaluate(() => __beauty.setLandmarkOverride(() => points));
+  assert.deepEqual(await page.locator('#basic input').evaluateAll(els => els.map(el =>
+    [el.getAttribute('aria-label'),el.min,el.max,el.value])),
+    ['美膚','眼睛大小',...Object.values(additions)].map(name => [name,'0','100','0']));
+  assert.ok(await page.getByText('自然',{exact:true}).isVisible());
+  await checkDock(page,'six-controls');
+  await page.locator('#chin').scrollIntoViewIfNeeded();
+  assert.ok(await page.evaluate(() => {
+    const panel = document.querySelector('#panel');
+    const chin = document.querySelector('#chin').getBoundingClientRect();
+    return panel.scrollTop > 0 && chin.bottom <= panel.getBoundingClientRect().bottom && !scrollY;
+  }));
+  console.log('通過 T24：基本區六條滑桿預設 0，面板內可捲到下巴');
+  assert.ok((await pixels(page)).all.max <= 2);
+  assert.equal((await diagnostics(page))['推論次數'],'0');
+  async function isolate(id,unchanged) {
+    await page.fill('#'+id,'100');
+    const r = await pixels(page,true);
+    for (const k of unchanged) assert.ok(r[k].max <= 2,id+' 改到 '+k+' '+r[k].max);
+    await page.fill('#'+id,'0');
+    assert.ok((await pixels(page)).all.max <= 2);
+    return r;
+  }
+  const {cheek:[base,lift]} = await isolate('cheek',['outside','sideGrid','left','right','lip','nose']);
+  assert.ok(lift[0][0]<base[0][0]-1 && lift[1][0]>base[1][0]+1);
+  assert.ok(lift.every((p,i) => p[1]<base[i][1]-1));
+  console.log('通過 T18：蘋果肌兩側格點向外、向上，眼唇與臉外不變',lift);
+  function checkContrast([before,after]) {
+    assert.ok(before>35 && after>0 && after<=before*.5,JSON.stringify({before,after}));
+  }
+  const {folds} = await isolate('folds',['outside','left','right','upperLip','temple','nose']);
+  folds.forEach(checkContrast);
+  console.log('通過 T19：兩側暗帶亮度差至少減半，沒有反白',folds);
+  const {lines} = await isolate('forehead',['outside','hairline','brow','lip','nose','above']);
+  checkContrast(lines);
+  console.log('通過 T20：額頭橫紋亮度差至少減半，眉毛不變',lines);
+  const {jaw:[original,narrow]} = await isolate('chin',['outside','background','lip','right']);
+  const shrink = 1-(narrow[1][0]-narrow[0][0])/(original[1][0]-original[0][0]);
+  assert.ok(narrow[0][0]>original[0][0] && narrow[1][0]<original[1][0] && shrink>=.06 && shrink<=.08,JSON.stringify(narrow));
+  console.log('通過 T21：下巴兩側向內，背景格點不動，縮幅',shrink);
+  for (const id of Object.keys(additions)) await page.fill('#'+id,'100');
+  const d = await diagnostics(page);
+  for (const name of Object.values(additions)) assert.equal(d[name],'100');
+  assert.ok((await pixels(page)).all.changed>100);
+  await page.hover('#compare');
+  await page.mouse.down();
+  assert.ok((await pixels(page)).all.max<=2);
+  await page.mouse.up();
+  assert.ok((await pixels(page)).all.changed>100);
+  await page.context().close();
 }
 
 async function renderTests() {
@@ -484,6 +603,20 @@ async function renderTests() {
   await page.check('#eye-split');
   for (const id of ['eye-left','eye-right','open-left','open-right']) await page.fill('#'+id,'100');
   await page.waitForFunction(() => __beauty.diagnostics()['找到臉次數'] >= 4);
+  // Compare the number of rendered frames over the same 30 camera frames.
+  const measure = () => page.evaluate(async () => {
+    const video = document.querySelector('#source');
+    const next = () => new Promise(resolve => video.requestVideoFrameCallback((_,m) => resolve(m.presentedFrames)));
+    const start = await next(), first = draws, attempts = __beauty.diagnostics()['推論次數'];
+    let n;
+    do { n = await next()-start; } while (n < 30);
+    return {frames:30*(draws-first)/n, attempts:__beauty.diagnostics()['推論次數']-attempts};
+  });
+  const baseline = await measure();
+  for (const id of Object.keys(additions)) await page.fill('#'+id,'100');
+  const full = await measure();
+  assert.ok(baseline.attempts && full.attempts && full.frames>=baseline.frames, JSON.stringify({baseline,full}));
+  console.log('通過 T23：每 30 個相機影格的繪製格數',baseline,full);
   const fps = await page.evaluate(async () => {
     const start = performance.now(), first = draws;
     await new Promise(resolve => setTimeout(resolve,2000));
@@ -743,6 +876,21 @@ async function textureTest() {
   r = await pixels(page);
   assert.ok(r.right.changed > 500 && r.left.max <= 2);
   await checkDock(page,'match');
+  assert.ok(await page.isVisible('#eye') && !await page.isVisible('#eye-split'));
+  await page.locator('#eye').scrollIntoViewIfNeeded();
+  assert.ok(await page.locator('#eye').isEnabled());
+  const aligned = +(await diagnostics(page))['右眼倍率'];
+  assert.equal(aligned,1.313);
+  for (const value of [20,100]) {
+    await slider('eye',value);
+    await pixels(page);
+    const d = await diagnostics(page);
+    const linked = 1+.25*value/100;
+    assert.equal(+d['左眼倍率'],linked);
+    assert.ok(Math.abs(+d['右眼倍率']-Math.min(1.4,84/64*linked)) < .001);
+  }
+  await slider('eye',0);
+  console.log('通過 T22：單眼補償後兩眼一起放大，總倍率上限 1.4');
   await page.selectOption('#eye-match-side','left');
   assert.ok((await pixels(page)).all.max <= 2);
   await slider('smooth',100);
@@ -750,6 +898,7 @@ async function textureTest() {
   assert.ok((await pixels(page)).all.max <= 2);
   await page.evaluate(() => shrinkRight());
   await page.selectOption('#eye-match-side','right');
+  for (const id of Object.keys(additions)) await slider(id,100);
   await page.click('#record');
   await page.hover('#compare');
   await page.mouse.down();
@@ -758,7 +907,7 @@ async function textureTest() {
   assert.ok((await pixels(page)).right.changed > 500);
   await page.locator('#report').filter({ hasText:'回放尺寸: 480×800' }).waitFor();
   const report = await page.innerText('#report');
-  for (const line of ['推論 delegate: CPU','美膚: 100','自動對齊: 開','要補的那隻眼: 右眼']) {
+  for (const line of ['推論 delegate: CPU','美膚: 100','自動對齊: 開','要補的那隻眼: 右眼',...Object.values(additions).map(name => name+': 100')]) {
     assert.ok(report.split('\n').includes(line), report);
   }
   await page.click('#share');
@@ -815,7 +964,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v4');
+  assert.equal(fields['測試頁版本'],'beauty-spike v5');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -839,6 +988,7 @@ try {
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
   await shaderTest();
+  await newEffectsTest();
   await faceReturnTest();
   await visibilityTest();
   await emptyResultTests();

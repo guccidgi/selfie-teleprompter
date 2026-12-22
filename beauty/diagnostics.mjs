@@ -1,8 +1,8 @@
 import { describe } from './detector.mjs';
 
-export const version = 'beauty-spike v4';
+export const version = 'beauty-spike v5';
 
-export function createDiagnostics(video) {
+export function createDiagnostics(video, settings = {}) {
   const created = performance.now();
   const fallbacks = [];
   const recent = [];
@@ -61,6 +61,7 @@ export function createDiagnostics(video) {
         '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
         '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
+        '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,
         '生效美膚':d.effects?.smooth ?? 0, activeEffects:!!d.effects,
         '左眼倍率':(d.effects?.left.size ?? 1).toFixed(3), '右眼倍率':(d.effects?.right.size ?? 1).toFixed(3),
         '左眼睜開倍率':(d.effects?.left.open ?? 1).toFixed(3), '右眼睜開倍率':(d.effects?.right.open ?? 1).toFixed(3),

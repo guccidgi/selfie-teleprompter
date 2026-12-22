@@ -28,7 +28,8 @@ window.__beauty = {
 };
 
 const sliders = {
-  smooth:'美膚', eye:'眼睛大小', 'eye-left':'左眼大小', 'open-left':'左眼睜開程度',
+  smooth:'美膚', eye:'眼睛大小', cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴',
+  'eye-left':'左眼大小', 'open-left':'左眼睜開程度',
   'eye-right':'右眼大小', 'open-right':'右眼睜開程度',
 };
 for (const [id,label] of Object.entries(sliders)) {
@@ -37,6 +38,14 @@ for (const [id,label] of Object.entries(sliders)) {
   const [kind, side] = id.split('-');
   const caption = side ? (kind === 'eye' ? '大小' : '睜開') : label;
   row.innerHTML = caption + '<input type="range" min="0" max="100" value="0" id="' + id + '"><output>0</output>';
+  if (id === 'smooth') {
+    const input = row.querySelector('input');
+    const scale = document.createElement('span');
+    scale.className = 'scale';
+    input.replaceWith(scale);
+    scale.append(input);
+    scale.insertAdjacentHTML('beforeend','<small aria-hidden="true">自然</small>');
+  }
   $(side ? 'controls-' + side : 'basic').append(row);
   $(id).setAttribute('aria-label', label);
   $(id).oninput = () => {
@@ -45,19 +54,24 @@ for (const [id,label] of Object.entries(sliders)) {
   };
 }
 function update() {
-  const split = $('eye-split').checked, match = $('eye-match').checked;
+  const match = $('eye-match').checked, split = !match && $('eye-split').checked;
   const pair = side => ({ size:$('eye-'+side).valueAsNumber, open:$('open-'+side).valueAsNumber });
   Object.assign(settings, {
     smooth:$('smooth').valueAsNumber, eye:$('eye').valueAsNumber, split, match,
+    cheek:$('cheek').valueAsNumber, folds:$('folds').valueAsNumber,
+    forehead:$('forehead').valueAsNumber, chin:$('chin').valueAsNumber,
     side:$('eye-match-side').value, left:pair('left'), right:pair('right'),
     showPoints:$('show-landmarks').checked,
   });
-  $('eye').parentElement.hidden = split || match;
-  $('eye-split').disabled = match;
-  $('separate').hidden = !split || match;
+  $('eye').parentElement.hidden = split;
+  $('eye-split').parentElement.hidden = match;
+  $('separate').hidden = !split;
   $('side').hidden = !match;
 }
 for (const id of ['eye-split','eye-match','eye-match-side','show-landmarks']) $(id).onchange = update;
+$('advanced').ontoggle = () => {
+  if ($('advanced').open) $('advanced').scrollIntoView({block:'nearest'});
+};
 for (const [id, section] of [['eye-split','separate'], ['eye-match','side']]) {
   $(id).addEventListener('change', () => {
     if ($(id).checked) $(section).scrollIntoView({ block:'nearest' });
@@ -156,7 +170,7 @@ $('start').onclick = async () => {
   $('status').textContent = '載入中';
   record.textContent = '錄 ' + duration + ' 秒';
   const video = $('source');
-  const d = diagnostics = createDiagnostics(video);
+  const d = diagnostics = createDiagnostics(video, settings);
   let missingSince;
   function updateStatus(now) {
     const status = missingSince == null ? '鏡像預覽' :

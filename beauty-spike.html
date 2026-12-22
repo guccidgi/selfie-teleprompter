@@ -53,13 +53,17 @@ html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #camera-error { background:#090d12d9; color:#ffd29c }
 #fps { color:var(--mint) }
 #dock { position:absolute; bottom:0; width:min(100%,500px); left:50%; transform:translateX(-50%);
-  display:flex; flex-direction:column; gap:8px; max-height:calc(38dvh - 1px);
-  padding:0 12px calc(var(--bottom) + 12px); -webkit-user-select:none; user-select:none }
+  display:flex; flex-direction:column; gap:6px; max-height:calc(38dvh - 1px);
+  padding:0 12px calc(var(--bottom) + 6px); -webkit-user-select:none; user-select:none }
 #dock .actions { flex:none }
 #panel { min-height:0; overflow-y:auto; overscroll-behavior-y:contain; padding:2px 14px;
   border-radius:21px; background:rgb(9 13 18 / .55); border:1px solid #ffffff30;
   text-shadow:0 1px 3px #000a }
 .slider { display:grid; align-items:center; grid-template-columns:5em 1fr 2em; gap:8px }
+.scale { position:relative; height:44px; min-width:0 }
+.scale small { position:absolute; left:calc(60% - 1.6px); transform:translateX(-50%); bottom:-2px;
+  font-size:11px; color:var(--mint); pointer-events:none }
+.scale small::before { content:''; position:absolute; bottom:100%; left:50%; width:1px; height:4px; background:currentColor }
 .slider output { text-align:right; font-variant-numeric:tabular-nums }
 input[type=range] { width:100%; height:44px; min-width:44px; margin:0; cursor:pointer }
 summary { line-height:48px; padding:0; color:var(--mint); background:none }
@@ -95,7 +99,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
   <header><img width="48" height="48" src="./apple-touch-icon.png" alt=""><h1>自拍美顏測試</h1></header>
   <article>
     <strong>直式錄影 · 目標 1080 × 1920，30 fps</strong>
-    <p>手機直拿，調整美膚和眼睛大小，或在進階設定裡自動對齊單眼。</p>
+    <p>手機直拿，上下滑動面板調整六項美顏。進階設定可自動對齊單眼。</p>
     <p>試錄 <span id="duration">10</span> 秒，看看成片尺寸和處理速度。錄影時按住「看原圖」，影片也會保留這段對照。</p>
   </article>
   <div id="error" role="alert"></div>
@@ -117,7 +121,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
     <div id="panel">
       <div id="basic"></div>
       <details id="advanced">
-        <summary>進階<small>左右以你自己為準，自動對齊會暫停手調</small></summary>
+        <summary>進階<small>左右以你自己為準</small></summary>
         <div class="switches">
           <label class="check"><input id="eye-split" type="checkbox">左右分開調</label>
           <label class="check"><input id="eye-match" type="checkbox">自動對齊</label>
@@ -131,7 +135,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
           <label class="row">要補的那隻眼
             <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
           </label>
-          <small>另一隻眼不會動</small>
+          <small>先補單眼，再回到上方用「眼睛大小」調整雙眼</small>
         </div>
       </details>
     </div>

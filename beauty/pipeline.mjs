@@ -4,7 +4,7 @@ import { loadInference } from './inference.mjs';
 
 function needsFace(s) {
   if (s.compare) return false;
-  return s.showPoints || s.smooth || s.match || (s.split
+  return s.showPoints || s.smooth || s.cheek || s.folds || s.forehead || s.chin || s.match || (s.split
     ? s.left.size || s.right.size || s.left.open || s.right.open : s.eye);
 }
 
@@ -66,7 +66,8 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     // 僅供測試注入合成座標。正常預覽直接使用最近完成的一次推論。
     const raw = enabled && settings.override ? settings.override() : latest;
     const face = track(raw, video.videoWidth, video.videoHeight, settings);
-    const active = face && (face.smooth || face.left.size !== 1 || face.right.size !== 1 ||
+    const active = face && (face.smooth || face.cheek || face.folds || face.forehead || face.chin ||
+      face.left.size !== 1 || face.right.size !== 1 ||
       face.left.open !== 1 || face.right.open !== 1);
     renderer.draw(video, active ? face : null);
     d.hasFace = !!face;

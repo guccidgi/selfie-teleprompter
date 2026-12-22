@@ -96,9 +96,8 @@ export function createTracker() {
   // Compare coordinates, not array identity. A detector may recycle its buffers.
   const xy = new Float64Array(478*2);
   return (raw, width, height, options) => {
-    const { smooth, eye, split, match, side, left, right } = options;
-    const manual = split && (left.size || right.size || left.open || right.open);
-    if (!raw?.length || options.compare || !(options.showPoints || smooth || match || (split ? manual : eye))) {
+    const { smooth, eye, split, match, side, cheek, folds, forehead, chin } = options;
+    if (!raw?.length || options.compare) {
       points = filtered = previous = null;
       return null;
     }
@@ -117,13 +116,15 @@ export function createTracker() {
     if (match) previous = scales;
     function params(name) {
       const control = options[name];
-      const scale = match ? scales[name] : {
-        size: 1 + .25 * (split ? control.size : eye) / 100,
-        open: 1 + .30 * (split ? control.open : 0) / 100,
+      const manual = split && !match;
+      const size = 1 + .25 * (manual ? control.size : eye) / 100;
+      return {
+        ...measure(points, EYES[name]),
+        size:match ? Math.min(1.4,scales[name].size * size) : size,
+        open:match ? scales[name].open : 1 + .30 * (manual ? control.open : 0) / 100,
       };
-      return { ...measure(points, EYES[name]), ...scale };
     }
-    return { points, smooth, left: params('left'), right: params('right') };
+    return { points, smooth, cheek, folds, forehead, chin, left: params('left'), right: params('right') };
   };
 }
 
@@ -156,6 +157,33 @@ export function drawPoints(layer, points, width, height) {
   dots(EYES.right.outline, '#ffcf65');
 }
 
+// The horizontal face axis follows roll. Each cheek uses its own projected
+// distances so the far side shrinks as the head turns.
+function distance(a,b) { return Math.hypot(a.x-b.x,a.y-b.y); }
+function axis(a,b) {
+  const width = Math.max(1,distance(a,b));
+  return {x:(b.x-a.x)/width, y:(b.y-a.y)/width, width};
+}
+
+export function shapeGeometry(p, right, left) {
+  const {x,y,width} = axis(p[234],p[454]);
+  function cheek(eye, lid, mouth, edge, sign) {
+    const outward = sign * distance(eye,p[edge]) * .23;
+    const down = distance(eye,p[mouth]) * .45;
+    const center = {x:eye.x+x*outward-y*down, y:eye.y+y*outward+x*down};
+    const radius = Math.min(.19*width,.91*distance(center,p[lid]),
+      .85*distance(center,p[mouth]),.86*distance(center,p[edge]));
+    return {...center, radius};
+  }
+  const jaw = axis(p[150],p[379]);
+  const tip = p[152];
+  const depth = (tip.y-(p[150].y+p[379].y)*.5)*jaw.x - (tip.x-(p[150].x+p[379].x)*.5)*jaw.y;
+  return {
+    x,y,width, right:cheek(right,145,61,234,-1), left:cheek(left,374,291,454,1),
+    jaw, tip, depth:Math.max(1,depth),
+  };
+}
+
 // Only the mask uses a smaller texture. Expand the exclusions before feathering.
 export function paintMask(ctx, points, width, height, feather) {
   ctx.setTransform(ctx.canvas.width / width, 0, 0, ctx.canvas.height / height, 0, 0);
@@ -174,7 +202,49 @@ export function paintMask(ctx, points, width, height, feather) {
       ctx.stroke();
     }
   }
-  polygon(oval, 'white');
+  // R = skin, G = folds, B = forehead. Paint all three on each landmark
+  // update, independent of slider values, for one cached texture upload.
+  const {x,y,width:span} = axis(points[234],points[454]);
+  polygon(oval, 'red');
+  ctx.save();
+  ctx.clip();
+  ctx.globalCompositeOperation = 'lighter';
+  const brow = {x:(points[105].x+points[334].x)/2, y:(points[105].y+points[334].y)/2};
+  const top = points[10];
+  const fade = ctx.createLinearGradient(top.x,top.y,brow.x,brow.y);
+  fade.addColorStop(0,'black');
+  fade.addColorStop(.18,'blue');
+  fade.addColorStop(.78,'blue');
+  fade.addColorStop(1,'black');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0,0,width,height);
+  // The oval is still the current path. Inset the forehead at the hairline.
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.lineWidth = .036*span;
+  ctx.strokeStyle = 'red';
+  ctx.stroke();
+  ctx.globalCompositeOperation = 'lighter';
+
+  function fold(wing, lip, sign) {
+    const start = points[wing], end = points[lip];
+    const offset = sign * span;
+    ctx.beginPath();
+    ctx.moveTo(start.x+x*offset*.033, start.y+y*offset*.033);
+    ctx.quadraticCurveTo((start.x+end.x)*.5+x*offset*.071, (start.y+end.y)*.5+y*offset*.071,
+      end.x+x*offset*.041, end.y+y*offset*.041);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgb(0 64 0)';
+    for (const weight of [.13,.105,.08,.055]) {
+      ctx.lineWidth = weight*span;
+      ctx.stroke();
+    }
+  }
+  fold(98,61,-1);
+  fold(327,291,1);
+  // Exclude the nostril edges from the fold channel.
+  ctx.globalCompositeOperation = 'source-over';
+  polygon([98,2,327], 'red', span*.024);
+  ctx.restore();
   polygon(lips, 'black', feather);
   for (const eye of Object.values(EYES)) {
     polygon(eye.outline, 'black', feather);

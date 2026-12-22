@@ -1,4 +1,4 @@
-import { paintMask } from './landmarks.mjs';
+import { paintMask, shapeGeometry } from './landmarks.mjs';
 
 const vertex = `#version 300 es
 out vec2 uv;
@@ -24,14 +24,16 @@ void main() {
 const softenFragment = `#version 300 es
 precision highp float;
 uniform highp sampler2D reduced;
-uniform vec2 radiusUV;
+uniform vec2 radiusUV, shadowUV;
+uniform bool softenSkin, liftShadows;
+const vec3 luma = vec3(.299,.587,.114);
 in vec2 uv;
 out vec4 color;
 void main() {
   vec3 base = texture(reduced, uv).rgb;
   vec3 sum = base;
   float weights = 1.;
-  for (int i=0; i<12; i++) {
+  if (softenSkin) for (int i=0; i<12; i++) {
     float a = float(i) * 2.399963;
     float r = sqrt(float(i+1) / 12.);
     vec3 tap = texture(reduced, uv + vec2(cos(a),sin(a))*r*radiusUV).rgb;
@@ -40,7 +42,19 @@ void main() {
     sum += tap*w;
     weights += w;
   }
-  color = vec4(sum/weights, 1.);
+  // Alpha carries the wider local light level. Favour lit skin, discarding
+  // large jumps across a feature boundary, at quarter resolution only.
+  float center = dot(base,luma), light = 0., total = 0.;
+  if (liftShadows) for (int i=0; i<12; i++) {
+    float a = float(i) * 2.399963;
+    vec2 offset = vec2(cos(a),sin(a)) * (.5 + float(i)/22.);
+    float value = dot(texture(reduced,uv+offset*shadowUV).rgb,luma);
+    float diff = value-center;
+    float weight = (.2 + smoothstep(-.04,.06,diff)) * (1.-smoothstep(.2,.32,abs(diff)));
+    light += value*weight;
+    total += weight;
+  }
+  color = vec4(sum/weights, total > 0. ? light/total : center);
 }`;
 
 export const finalFragment = `#version 300 es
@@ -48,7 +62,12 @@ precision highp float;
 uniform highp sampler2D camera, softened, mask;
 uniform vec2 resolution, leftScale, rightScale;
 uniform vec3 leftEye, rightEye;
-uniform float strength;
+uniform float strength, chin;
+uniform vec2 wrinkles, cheekShift;
+uniform vec3 leftCheek, rightCheek;
+uniform vec4 jaw, jawAxis;
+uniform float cheek;
+uniform bool filterSkin;
 uniform bool activeEffects;
 out vec4 color;
 
@@ -60,20 +79,54 @@ vec2 offsetAt(vec2 p, vec3 eye, vec2 scale) {
   return delta * (1. / scale - 1.) * weight;
 }
 
+vec2 cheekOffset(vec2 p, vec3 area, float side, inout float light) {
+  vec2 delta = p-area.xy;
+  float t = max(0., 1.-dot(delta,delta)/max(1.,area.z*area.z));
+  float weight = t*t*cheek;
+  light += .045*weight;
+  vec2 shift = side*cheekShift + vec2(cheekShift.y,-cheekShift.x)*1.55;
+  return -(shift + .075*delta)*weight;
+}
+
+vec2 chinOffset(vec2 p) {
+  // Work in face coordinates with the tip as origin. Fit the lower contour
+  // through the tip and two jaw points, taper quickly on the neck side.
+  vec2 delta = p-jaw.xy;
+  vec2 along = jawAxis.xy, down = vec2(-along.y,along.x);
+  float x = dot(delta,along), y = dot(delta,down);
+  float lateral = x*jawAxis.z;
+  float outside = y + lateral*lateral*jaw.z;
+  float weight = (1.-smoothstep(.01,.078,outside*jawAxis.w))
+               * (1.-smoothstep(.85,1.35,abs(lateral)))
+               * (1.-smoothstep(.09,.26,-y*jawAxis.w));
+  return (along*(x*.075) + down*jaw.w)*weight*chin;
+}
+
 void main() {
   vec2 p = vec2(gl_FragCoord.x, resolution.y - gl_FragCoord.y);
+  float light = 0.;
   if (activeEffects) {
-    p += offsetAt(p, leftEye, leftScale) + offsetAt(p, rightEye, rightScale);
+    vec2 offset = offsetAt(p, leftEye, leftScale) + offsetAt(p, rightEye, rightScale);
+    if (cheek > 0.) {
+      offset += cheekOffset(p,leftCheek,1.,light);
+      offset += cheekOffset(p,rightCheek,-1.,light);
+    }
+    if (chin > 0.) offset += chinOffset(p);
+    p += offset;
   }
   vec2 source = clamp(p / resolution, 0., 1.);
   color = texture(camera, source);
-  if (strength > 0.) {
-    vec3 soft = texture(softened, source).rgb;
-    float coverage = texture(mask, source).r;
-    vec3 detail = color.rgb - soft;
+  if (filterSkin) {
+    vec4 soft = texture(softened, source);
+    vec3 coverage = texture(mask, source).rgb;
+    vec3 detail = color.rgb - soft.rgb;
     float edge = smoothstep(.032, .10, dot(detail, detail));
-    color.rgb = mix(color.rgb, soft + .10*detail, strength * coverage * (1.-edge));
+    color.rgb = mix(color.rgb, soft.rgb + .10*detail, strength * coverage.r * (1.-edge));
+    float shadow = max(0.,soft.a-dot(color.rgb,vec3(.299,.587,.114)));
+    float lift = dot(wrinkles,coverage.gb) * (1.-smoothstep(.20,.32,shadow));
+    color.rgb += .82*shadow*lift;
   }
+  color.rgb *= 1.+min(light,.05);
 }`;
 
 function pass(gl, fragment, samplers) {
@@ -146,6 +199,7 @@ export function createRenderer(gl, stats) {
   });
   const buffers = [gl.createFramebuffer(), gl.createFramebuffer()];
   let mask, lastPoints, smallWidth, smallHeight;
+  let geometry, geometryPoints;
   function allocate(width,height) {
     smallWidth = Math.ceil(width/4);
     smallHeight = Math.ceil(height/4);
@@ -178,7 +232,13 @@ export function createRenderer(gl, stats) {
     gl.activeTexture(gl.TEXTURE0);
     gl.texImage2D(target,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);
     const strength = (face?.smooth || 0)/100;
-    if (strength) {
+    const folds = (face?.folds || 0)/100, forehead = (face?.forehead || 0)/100;
+    const filter = strength || folds || forehead;
+    if (face && (face.cheek || face.chin || filter) && face.points !== geometryPoints) {
+      geometryPoints = face.points;
+      geometry = shapeGeometry(face.points,face.right,face.left);
+    }
+    if (filter) {
       if (!mask) allocate(width,height);
       if (lastPoints !== face.points) {
         const feather = Math.max(6, (face.left.width + face.right.width) * .055);
@@ -189,22 +249,25 @@ export function createRenderer(gl, stats) {
         stats.maskUploads++;
       }
     }
-    const path = strength ? '多段 '+smallWidth+'×'+smallHeight : '單段';
+    const path = filter ? '多段 '+smallWidth+'×'+smallHeight : '單段';
     if (stats.path !== path) stats.gpuMs = null;
     stats.path = path;
     const sampling = timer?.begin();
     try {
-      if (strength) {
+      if (filter) {
         gl.viewport(0,0,smallWidth,smallHeight);
         gl.bindFramebuffer(gl.FRAMEBUFFER,buffers[0]);
         gl.useProgram(reduce.program);
         gl.uniform2f(reduce.uniforms.quarterStep,.25/smallWidth,.25/smallHeight);
         gl.drawArrays(gl.TRIANGLES,0,3);
 
-        const a = face.points[234], b = face.points[454];
-        const radius = Math.hypot(b.x-a.x,b.y-a.y) * (.012 + .013*strength);
+        const radius = geometry.width * (.012 + .013*strength);
+        const shadow = geometry.width * .045;
         gl.bindFramebuffer(gl.FRAMEBUFFER,buffers[1]);
         gl.useProgram(soften.program);
+        gl.uniform1i(soften.uniforms.softenSkin,strength ? 1 : 0);
+        gl.uniform1i(soften.uniforms.liftShadows,folds || forehead ? 1 : 0);
+        gl.uniform2f(soften.uniforms.shadowUV,shadow/width,shadow/height);
         gl.uniform2f(soften.uniforms.radiusUV,radius/width,radius/height);
         gl.drawArrays(gl.TRIANGLES,0,3);
         gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -215,8 +278,23 @@ export function createRenderer(gl, stats) {
       const u = final.uniforms;
       gl.uniform2f(u.resolution,width,height);
       gl.uniform1i(u.activeEffects,face ? 1 : 0);
+      gl.uniform1i(u.filterSkin,filter ? 1 : 0);
       gl.uniform1f(u.strength,strength);
+      gl.uniform2f(u.wrinkles,folds,forehead);
       if (face) {
+        gl.uniform1f(u.cheek,face.cheek/100);
+        gl.uniform1f(u.chin,face.chin/100);
+        if (face.cheek) {
+          const {left,right,x,y,width:span} = geometry;
+          gl.uniform3f(u.leftCheek,left.x,left.y,left.radius);
+          gl.uniform3f(u.rightCheek,right.x,right.y,right.radius);
+          gl.uniform2f(u.cheekShift,x*span*.009,y*span*.009);
+        }
+        if (face.chin) {
+          const {tip,jaw,depth,width:span} = geometry;
+          gl.uniform4f(u.jaw,tip.x,tip.y,depth,.012*span);
+          gl.uniform4f(u.jawAxis,jaw.x,jaw.y,2/jaw.width,1/span);
+        }
         for (const name of ['left','right']) {
           const { x,y,radius,size,open } = face[name];
           gl.uniform3f(u[name+'Eye'],x,y,radius);
