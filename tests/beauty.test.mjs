@@ -243,6 +243,65 @@ async function checkDock(page, state) {
   await shot(page, state);
 }
 
+async function panelLayoutTests() {
+  const { page } = await open();
+  await start(page);
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await checkDock(page,'basic-'+height);
+    const layout = await page.evaluate(() => {
+      const panel = document.querySelector('#panel');
+      const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+      const inputs = ['smooth','eye','cheek','folds','forehead','chin'].map(id => rect('#'+id));
+      const mark = rect('.scale small');
+      return {
+        inputs, panel:rect('#panel'), summary:rect('#advanced summary'),
+        top:panel.scrollTop, overflow:panel.scrollHeight-panel.clientHeight,
+        open:document.querySelector('#advanced').open,
+        tickError:Math.abs(mark.x+mark.width/2 - (inputs[0].x+inputs[0].width*.60)),
+      };
+    });
+    const {inputs,panel,summary} = layout;
+    assert.equal(layout.open,false);
+    assert.equal(layout.top,0);
+    for (const r of [...inputs,summary]) {
+      assert.ok(r.top>=panel.top && r.bottom<=panel.bottom && r.left>=panel.left && r.right<=panel.right,
+        height+'px 面板外的控制項 '+JSON.stringify(r));
+    }
+    assert.equal(layout.overflow,0);
+    for (const r of inputs) assert.ok(r.width>=120 && r.height>=44,JSON.stringify(r));
+    for (let i=0;i<inputs.length;i+=2) {
+      const a = inputs[i], b = inputs[i+1];
+      assert.ok(a.top === b.top && a.right <= b.left);
+      if (i) assert.ok(inputs[i-2].bottom <= a.top);
+    }
+    assert.ok(layout.tickError<=6, '自然刻度誤差 '+layout.tickError);
+    assert.ok(!await page.isVisible('#scroll-hint'));
+    console.log('通過 T25、T26：免捲動顯示六項與進階，觸控尺寸及刻度位置正確',height,inputs[0].width,inputs[0].height);
+  }
+  await page.setViewportSize({width:402,height:660});
+  await page.click('#advanced summary');
+  await page.check('#eye-split');
+  const panel = page.locator('#panel'), hint = page.locator('#scroll-hint');
+  assert.ok(await panel.evaluate(el => el.scrollHeight>el.clientHeight));
+  await hint.waitFor({state:'visible'});
+  await checkDock(page,'scroll-hint');
+  await panel.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await hint.waitFor({state:'hidden'});
+  await checkEyeColumns(page);
+  await shot(page,'scroll-bottom');
+  await panel.evaluate(el => { el.scrollTop = 0; });
+  await hint.waitFor({state:'visible'});
+  await page.setViewportSize({width:402,height:1300});
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#panel');
+    return el.scrollHeight === el.clientHeight;
+  });
+  await hint.waitFor({state:'hidden'});
+  await page.context().close();
+  console.log('通過 T27：進階有更多內容才顯示提示，捲到底或面板足夠高時消失');
+}
+
 async function checkEyeColumns(page) {
   const box = id => page.locator('#' + id).boundingBox();
   const [left, right, openLeft, openRight] = await Promise.all(
@@ -300,7 +359,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v5');
+  assert.equal(d['測試頁版本'], 'beauty-spike v6');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -357,7 +416,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v5'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v6'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -523,12 +582,18 @@ async function newEffectsTest() {
     ['美膚','眼睛大小',...Object.values(additions)].map(name => [name,'0','100','0']));
   assert.ok(await page.getByText('自然',{exact:true}).isVisible());
   await checkDock(page,'six-controls');
+  // The collapsed panel now fits. Exercise T24 scrolling with advanced open.
+  await page.setViewportSize({width:402,height:660});
+  await page.click('#advanced summary');
+  await page.locator('#panel').evaluate(el => { el.scrollTop = el.scrollHeight; });
   await page.locator('#chin').scrollIntoViewIfNeeded();
   assert.ok(await page.evaluate(() => {
     const panel = document.querySelector('#panel');
     const chin = document.querySelector('#chin').getBoundingClientRect();
     return panel.scrollTop > 0 && chin.bottom <= panel.getBoundingClientRect().bottom && !scrollY;
   }));
+  await page.click('#advanced summary');
+  await page.setViewportSize({width:402,height:874});
   console.log('通過 T24：基本區六條滑桿預設 0，面板內可捲到下巴');
   assert.ok((await pixels(page)).all.max <= 2);
   assert.equal((await diagnostics(page))['推論次數'],'0');
@@ -964,7 +1029,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v5');
+  assert.equal(fields['測試頁版本'],'beauty-spike v6');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -987,6 +1052,7 @@ try {
   await once(server,'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  await panelLayoutTests();
   await shaderTest();
   await newEffectsTest();
   await faceReturnTest();

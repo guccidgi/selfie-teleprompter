@@ -1,6 +1,6 @@
 import { describe } from './detector.mjs';
 
-export const version = 'beauty-spike v5';
+export const version = 'beauty-spike v6';
 
 export function createDiagnostics(video, settings = {}) {
   const created = performance.now();

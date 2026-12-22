@@ -50,6 +50,7 @@ for (const [id,label] of Object.entries(sliders)) {
   $(id).setAttribute('aria-label', label);
   $(id).oninput = () => {
     row.querySelector('output').value = $(id).value;
+    if (!side) row.style.setProperty('--level', $(id).value+'%');
     update();
   };
 }
@@ -69,14 +70,25 @@ function update() {
   $('side').hidden = !match;
 }
 for (const id of ['eye-split','eye-match','eye-match-side','show-landmarks']) $(id).onchange = update;
-$('advanced').ontoggle = () => {
-  if ($('advanced').open) $('advanced').scrollIntoView({block:'nearest'});
-};
-for (const [id, section] of [['eye-split','separate'], ['eye-match','side']]) {
-  $(id).addEventListener('change', () => {
-    if ($(id).checked) $(section).scrollIntoView({ block:'nearest' });
-  });
+const panel = $('panel'), advanced = $('advanced');
+function updateScrollHint() {
+  const more = panel.scrollHeight - panel.clientHeight - panel.scrollTop > 1;
+  $('scroll-hint').hidden = !advanced.open || panel.hidden || !more;
 }
+panel.addEventListener('scroll', updateScrollHint, {passive:true});
+const panelObserver = new ResizeObserver(updateScrollHint);
+for (const section of [panel, $('basic'), advanced]) panelObserver.observe(section);
+advanced.ontoggle = () => {
+  if (advanced.open) advanced.querySelector('.switches').scrollIntoView({block:'nearest'});
+  else panel.scrollTop = 0;
+  updateScrollHint();
+};
+$('eye-split').addEventListener('change', () => {
+  if ($('eye-split').checked) advanced.querySelector('.switches').scrollIntoView({block:'center'});
+});
+$('eye-match').addEventListener('change', () => {
+  if ($('eye-match').checked) $('side').scrollIntoView({block:'nearest'});
+});
 update();
 $('toggle').onclick = () => {
   const hidden = $('panel').hidden = !$('panel').hidden;

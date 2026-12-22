@@ -53,20 +53,38 @@ html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #camera-error { background:#090d12d9; color:#ffd29c }
 #fps { color:var(--mint) }
 #dock { position:absolute; bottom:0; width:min(100%,500px); left:50%; transform:translateX(-50%);
-  display:flex; flex-direction:column; gap:6px; max-height:calc(38dvh - 1px);
-  padding:0 12px calc(var(--bottom) + 6px); -webkit-user-select:none; user-select:none }
+  --foot:max(4px,var(--bottom));
+  display:flex; flex-direction:column; gap:4px; max-height:calc(38dvh - 1px);
+  padding:0 12px var(--foot); -webkit-user-select:none; user-select:none }
 #dock .actions { flex:none }
-#panel { min-height:0; overflow-y:auto; overscroll-behavior-y:contain; padding:2px 14px;
+#panel-wrap { position:relative; display:flex; min-height:0 }
+#scroll-hint { position:absolute; inset:auto 0 0; pointer-events:none; text-align:center;
+  padding:13px 0 3px; background:linear-gradient(transparent,#090d12ee 44%); color:var(--mint);
+  font-size:12px; font-weight:600; border-radius:0 0 21px 21px }
+#panel { width:100%; min-height:0; overflow-y:auto; overscroll-behavior-y:contain; padding:4px 14px 0;
   border-radius:21px; background:rgb(9 13 18 / .55); border:1px solid #ffffff30;
   text-shadow:0 1px 3px #000a }
 .slider { display:grid; align-items:center; grid-template-columns:5em 1fr 2em; gap:8px }
-.scale { position:relative; height:44px; min-width:0 }
-.scale small { position:absolute; left:calc(60% - 1.6px); transform:translateX(-50%); bottom:-2px;
+/* Reserve room for actions, summary, panel edges and the bottom inset.
+   The 44px hit areas can extend behind captions but never into another row. */
+#basic { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:20px }
+#basic .slider { position:relative; display:flex; justify-content:space-between; align-items:flex-start;
+  height:clamp(44px,(38dvh - var(--foot) - 108px)/3,60px); font-size:14px; line-height:18px }
+#basic .slider > input,#basic .scale { position:absolute; inset:auto 0 0; height:44px }
+#basic input { display:block; padding:14px 0 0; background:transparent }
+@supports selector(input::-webkit-slider-thumb) {
+  #basic input { -webkit-appearance:none; appearance:none }
+  #basic input::-webkit-slider-runnable-track { height:5px; border-radius:5px;
+    background:linear-gradient(to right,var(--mint) var(--level,0%),#ffffff59 var(--level,0%)) }
+  #basic input::-webkit-slider-thumb { -webkit-appearance:none; width:17px; height:17px;
+    background:var(--mint); border-radius:50%; margin-top:-6px; box-shadow:0 1px 3px #0005 }
+}
+.scale small { position:absolute; left:calc(60% - 1.6px); transform:translateX(-50%); top:0; line-height:17px;
   font-size:11px; color:var(--mint); pointer-events:none }
-.scale small::before { content:''; position:absolute; bottom:100%; left:50%; width:1px; height:4px; background:currentColor }
+.scale small::before { content:''; position:absolute; top:100%; left:50%; width:1px; height:6px; background:currentColor }
 .slider output { text-align:right; font-variant-numeric:tabular-nums }
 input[type=range] { width:100%; height:44px; min-width:44px; margin:0; cursor:pointer }
-summary { line-height:48px; padding:0; color:var(--mint); background:none }
+summary { min-height:0; line-height:clamp(24px,38dvh - var(--foot) - 193px,44px); padding:0; color:var(--mint); background:none }
 summary small { display:none; margin-left:10px; color:white; font-size:12px }
 details[open] summary small { display:inline }
 details { border-top:1px solid #ffffff24 }
@@ -84,7 +102,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
 #toggle { flex:0 0 64px }
 #compare { touch-action:none; -webkit-touch-callout:none; padding:0 6px }
 #compare[aria-pressed=true] { background:var(--mint); color:#09241e }
-#record { background:#f7fafb; color:#11161b; gap:8px; padding:0 6px; min-height:56px }
+#record { background:#f7fafb; color:#11161b; gap:8px; padding:0 6px; min-height:48px }
 #record::before { content:''; width:19px; height:19px; border-radius:50%; background:#ff3946 }
 #result > * + * { margin-top:14px }
 #playback { width:100%; display:block; background:black; height:30dvh; border-radius:18px }
@@ -99,7 +117,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
   <header><img width="48" height="48" src="./apple-touch-icon.png" alt=""><h1>自拍美顏測試</h1></header>
   <article>
     <strong>直式錄影 · 目標 1080 × 1920，30 fps</strong>
-    <p>手機直拿，上下滑動面板調整六項美顏。進階設定可自動對齊單眼。</p>
+    <p>手機直拿，用下方面板調整六項美顏。進階設定可自動對齊單眼。</p>
     <p>試錄 <span id="duration">10</span> 秒，看看成片尺寸和處理速度。錄影時按住「看原圖」，影片也會保留這段對照。</p>
   </article>
   <div id="error" role="alert"></div>
@@ -118,26 +136,29 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
     <pre id="diagnostic-text" hidden></pre>
   </div>
   <div id="dock">
-    <div id="panel">
-      <div id="basic"></div>
-      <details id="advanced">
-        <summary>進階<small>左右以你自己為準</small></summary>
-        <div class="switches">
-          <label class="check"><input id="eye-split" type="checkbox">左右分開調</label>
-          <label class="check"><input id="eye-match" type="checkbox">自動對齊</label>
-          <label class="check"><input id="show-landmarks" type="checkbox">顯示特徵點</label>
-        </div>
-        <div class="columns" id="separate" hidden>
-          <div id="controls-left"><strong>左眼</strong></div>
-          <div id="controls-right"><strong>右眼</strong></div>
-        </div>
-        <div id="side" hidden>
-          <label class="row">要補的那隻眼
-            <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
-          </label>
-          <small>先補單眼，再回到上方用「眼睛大小」調整雙眼</small>
-        </div>
-      </details>
+    <div id="panel-wrap">
+      <div id="panel">
+        <div id="basic"></div>
+        <details id="advanced">
+          <summary>進階<small>左右以你自己為準</small></summary>
+          <div class="switches">
+            <label class="check"><input id="eye-split" type="checkbox">左右分開調</label>
+            <label class="check"><input id="eye-match" type="checkbox">自動對齊</label>
+            <label class="check"><input id="show-landmarks" type="checkbox">顯示特徵點</label>
+          </div>
+          <div class="columns" id="separate" hidden>
+            <div id="controls-left"><strong>左眼</strong></div>
+            <div id="controls-right"><strong>右眼</strong></div>
+          </div>
+          <div id="side" hidden>
+            <label class="row">要補的那隻眼
+              <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
+            </label>
+            <small>先補單眼，再回到上方用「眼睛大小」調整雙眼</small>
+          </div>
+        </details>
+      </div>
+      <div id="scroll-hint" hidden>往上滑看更多</div>
     </div>
     <div class="row actions">
       <button id="toggle" aria-expanded="true" aria-controls="panel">收合</button>
