@@ -12,7 +12,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
   let stream, renderer, model, videoId, frameId, watchdog, stopped = false, lost = false;
   const track = createTracker();
   let lastFrame, lastTime = -1, lastDetection = -Infinity, busy = false, failed = false, latest;
-  let consecutiveEmpty = 0, generation = 0;
+  let graceUntil = 0, generation = 0, overlayPoints;
   async function infer() {
     busy = true;
     const session = generation, combo = model.combo;
@@ -22,23 +22,26 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     d.detections++;
     try {
       const result = await model.detect(video, lastTime, settings.test);
-      if (stopped) return;
+      if (stopped || lost || document.hidden || session !== generation) return;
       d.size = model.size;
       const ms = performance.now()-start;
       d.sample(ms);
       onInference(start, ms);
       // Don't count errors that already caused a delegate switch, or stale work.
-      if (session !== generation || !needsFace(settings) || combo !== model.combo) {
-        consecutiveEmpty = 0;
+      if (!needsFace(settings) || combo !== model.combo) {
+        d.emptyStreak = 0;
         return;
       }
       // 僅供測試覆寫某個推論組合的回傳值；仍實際載入並執行該組合。
       latest = settings.detectOverride ? settings.detectOverride(combo) :
         settings.override ? settings.override() : result;
       d.result(latest);
-      consecutiveEmpty = latest?.length ? 0 : consecutiveEmpty+1;
-      if (consecutiveEmpty === 30 && combo !== '主執行緒+CPU') {
-        consecutiveEmpty = 0;
+      // A working detector can lose sight of the user without being broken.
+      // Ignore empty frames captured while the camera was resuming.
+      if (latest?.length) d.emptyStreak = 0;
+      else if (start >= graceUntil) d.emptyStreak++;
+      if (!d.hasFound && d.emptyStreak === 30 && combo !== '主執行緒+CPU') {
+        d.emptyStreak = 0;
         await model.next();
       }
     } catch (error) {
@@ -55,7 +58,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     const enabled = model && needsFace(settings);
     if (!enabled) {
       if (lastDetection !== -Infinity) generation++;
-      consecutiveEmpty = 0;
+      d.emptyStreak = 0;
       latest = null;
       failed = false;
       lastDetection = -Infinity;
@@ -69,8 +72,10 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     d.hasFace = !!face;
     d.effects = active ? face : null;
     if (face) d.right = face.right;
-    if (settings.showPoints || !overlay.hidden) {
-      drawPoints(overlay, settings.showPoints && face?.points, canvas.width, canvas.height);
+    const visiblePoints = settings.showPoints ? face?.points : undefined;
+    if (visiblePoints !== overlayPoints) {
+      drawPoints(overlay, visiblePoints, canvas.width, canvas.height);
+      overlayPoints = visiblePoints;
     }
     const end = performance.now();
     d.drawMs += end-start;
@@ -79,13 +84,13 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     onFrame(start, end, !!raw?.length, enabled);
     if (enabled && !busy && !failed && d.frames-lastDetection >= d.stride) void infer();
   }
+  function paused() { return stopped || lost || document.hidden; }
   function tick() {
-    if (stopped || lost) return;
     try { draw(); }
     catch (error) { d.error(error); }
   }
   function animationFrame() {
-    if (stopped || lost) return;
+    if (paused() || d.mode !== 'rAF') return;
     frameId = requestAnimationFrame(animationFrame);
     const frame = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime;
     if (frame === lastFrame && performance.now()-d.lastDraw < 100) {
@@ -95,21 +100,37 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     lastFrame = frame;
     tick();
   }
-  function fallback() {
-    if (stopped || d.mode === 'rAF') return;
-    d.mode = 'rAF';
-    d.notify({ fallback:'rVFC → rAF' });
-    frameId = requestAnimationFrame(animationFrame);
-    video.cancelVideoFrameCallback?.(videoId);
-  }
+  // Keep one rVFC request outstanding even while rAF drives the preview.
+  // A timed-out request can be dropped entirely by the browser, so renew it.
+  let requestVersion = 0;
   function watch() {
-    clearTimeout(watchdog);
-    watchdog = setTimeout(fallback, 500);
-    try { videoId = video.requestVideoFrameCallback(videoFrame); }
-    catch (error) { d.error(error); fallback(); }
+    const version = ++requestVersion;
+    const monitor = performance.now() >= graceUntil;
+    watchdog = setTimeout(() => {
+      if (paused() || version !== requestVersion) return;
+      if (videoId != null) video.cancelVideoFrameCallback?.(videoId);
+      videoId = undefined;
+      if (monitor && d.mode === 'rVFC') {
+        d.mode = 'rAF';
+        d.notify({ fallback:'rVFC → rAF' });
+        frameId = requestAnimationFrame(animationFrame);
+      }
+      watch();
+    }, 500);
+    try {
+      videoId = video.requestVideoFrameCallback((now, metadata) => {
+        if (version === requestVersion && !paused()) videoFrame(metadata);
+      });
+    } catch (error) { d.error(error); }
   }
-  function videoFrame(now, metadata) {
-    if (stopped || lost || d.mode !== 'rVFC') return;
+  function videoFrame(metadata) {
+    clearTimeout(watchdog);
+    if (d.mode === 'rAF') {
+      cancelAnimationFrame(frameId);
+      frameId = undefined;
+      d.mode = 'rVFC';
+      d.notify({ fallback:'rAF → rVFC' });
+    }
     d.callbacks++;
     d.mediaTime = metadata?.mediaTime ?? '未提供';
     // A live camera can deliver new images with a constant mediaTime.
@@ -117,9 +138,24 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     tick();
   }
   function cancelLoop() {
+    requestVersion++;
     clearTimeout(watchdog);
     if (videoId != null) video.cancelVideoFrameCallback?.(videoId);
     if (frameId != null) cancelAnimationFrame(frameId);
+    videoId = frameId = undefined;
+  }
+  function startLoop() {
+    if (paused()) return;
+    if (video.requestVideoFrameCallback) watch();
+    if (d.mode === 'rAF') frameId = requestAnimationFrame(animationFrame);
+  }
+  function visibilityChanged() {
+    cancelLoop();
+    generation++; // Discard any inference still in flight, preserving the streak.
+    latest = null;
+    if (document.hidden) return;
+    graceUntil = performance.now()+1000;
+    startLoop();
   }
   function contextLost(event) {
     // Keep the diagnostic timer alive without counting draws to a lost context.
@@ -131,6 +167,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
   function close() {
     stopped = true;
     cancelLoop();
+    document.removeEventListener('visibilitychange', visibilityChanged);
     canvas.removeEventListener('webglcontextlost', contextLost);
     overlay.hidden = true;
     stream?.getTracks().forEach(t => t.stop());
@@ -148,7 +185,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
       const gl = canvas.getContext('webgl2', { alpha:false, antialias:false, depth:false });
       if (!gl) throw Error('WebGL2 context unavailable');
       d.highp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision;
-      renderer = createRenderer(gl);
+      renderer = createRenderer(gl,d);
       canvas.addEventListener('webglcontextlost', contextLost);
     } catch (error) {
       d.error(error);
@@ -173,11 +210,9 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     if (stopped || lost) return;
     // Start camera preview immediately, even while the Wasm runtime initializes.
     stream.getVideoTracks()[0].onended = () => onError('相機已中斷，請重新開啟。');
-    if (d.mode === 'rVFC') watch();
-    else {
-      d.notify({ fallback:'無 rVFC，使用 rAF' });
-      frameId = requestAnimationFrame(animationFrame);
-    }
+    if (d.mode === 'rAF') d.notify({ fallback:'無 rVFC，使用 rAF' });
+    document.addEventListener('visibilitychange', visibilityChanged);
+    startLoop();
     try { model = await loadInference(d.notify); }
     catch (error) {
       d.error(error);

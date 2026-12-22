@@ -32,6 +32,22 @@ function stabilize(raw, previous, width, height) {
   });
 }
 
+// Project toward the hairline along the face axis, tapering at both temples.
+// Keep these derived positions out of the next frame's temporal smoothing.
+function extendForehead(points) {
+  const top = points[10], chin = points[152];
+  const extended = points.slice();
+  for (let i = -5; i <= 5; i++) {
+    const id = oval[(i + oval.length) % oval.length];
+    const weight = .13 * (1 + Math.cos(Math.PI*i/6)) / 2;
+    extended[id] = {
+      x:points[id].x + (top.x-chin.x)*weight,
+      y:points[id].y + (top.y-chin.y)*weight,
+    };
+  }
+  return extended;
+}
+
 function measure(points, { corners, lids }) {
   const [a,b] = corners.map(i => points[i]);
   const [top,bottom] = lids.map(i => points[i]);
@@ -76,15 +92,25 @@ export function inverseEye(p, eye, { size, open }) {
 }
 
 export function createTracker() {
-  let points, lastSide, previous;
+  let points, filtered, lastSide, previous, lastWidth, lastHeight;
+  // Compare coordinates, not array identity. A detector may recycle its buffers.
+  const xy = new Float64Array(478*2);
   return (raw, width, height, options) => {
     const { smooth, eye, split, match, side, left, right } = options;
     const manual = split && (left.size || right.size || left.open || right.open);
     if (!raw?.length || options.compare || !(options.showPoints || smooth || match || (split ? manual : eye))) {
-      points = previous = null;
+      points = filtered = previous = null;
       return null;
     }
-    points = stabilize(raw, points, width, height);
+    const resized = width !== lastWidth || height !== lastHeight;
+    const changed = !points || resized || raw.some((p,i) => p.x !== xy[2*i] || p.y !== xy[2*i+1]);
+    if (changed) {
+      raw.forEach((p,i) => { xy[2*i] = p.x; xy[2*i+1] = p.y; });
+      lastWidth = width;
+      lastHeight = height;
+      filtered = stabilize(raw, resized ? null : filtered, width, height);
+      points = extendForehead(filtered);
+    }
     if (lastSide !== side || !match) previous = null;
     lastSide = side;
     const scales = match && matchEyes(points, side, previous);

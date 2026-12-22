@@ -65,6 +65,15 @@ async function open(mode = '') {
     navigator.mediaDevices.getUserMedia = async constraints => {
       calls.push(constraints);
       if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
+      if (mode === 'portrait') {
+        const c = document.createElement('canvas');
+        c.width = 1080;
+        c.height = 1920;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#bf9172';
+        setInterval(() => ctx.fillRect(0,0,c.width,c.height), 33);
+        return c.captureStream(30);
+      }
       if (mode !== 'texture') return get(constraints);
       const c = document.createElement('canvas');
       c.width = 480;
@@ -99,11 +108,26 @@ async function open(mode = '') {
       }
       start(ms) { window.timeslice = ms; super.start(ms); }
     };
-    // Compare synchronously in the draw callback, before compositing clears the GL buffer.
-    const draw = WebGL2RenderingContext.prototype.drawArrays;
-    WebGL2RenderingContext.prototype.drawArrays = function(...args) {
-      draw.apply(this, args);
+    // Count all passes but read pixels / count frames only on the default framebuffer.
+    const proto = WebGL2RenderingContext.prototype;
+    const {drawArrays,texImage2D,bindFramebuffer} = proto;
+    let offscreen = false, passes = 0, uploads = 0;
+    window.renderLog = [];
+    proto.bindFramebuffer = function(target, fbo) {
+      if (this.canvas.id === 'preview' && target !== this.READ_FRAMEBUFFER) offscreen = !!fbo;
+      return bindFramebuffer.call(this,target,fbo);
+    };
+    proto.texImage2D = function(...args) {
+      if (this.canvas.id === 'preview' && args.at(-1) instanceof HTMLCanvasElement) uploads++;
+      return texImage2D.apply(this,args);
+    };
+    proto.drawArrays = function(...args) {
+      drawArrays.apply(this, args);
       if (this.canvas.id === 'preview') {
+        passes++;
+        if (offscreen) return;
+        renderLog.push({passes,uploads});
+        passes = uploads = 0;
         window.firstDraw ??= performance.now();
         draws++;
       }
@@ -249,7 +273,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v3');
+  assert.equal(d['測試頁版本'], 'beauty-spike v4');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -258,6 +282,18 @@ async function loopTests() {
   await page.evaluate(() => { window.stall = true; });
   await page.locator('#diagnostics').filter({ hasText:'rAF' }).waitFor({ timeout:2500 });
   assert.match((await diagnostics(page)).fallback, /rAF/);
+  const beforeRecovery = await page.evaluate(() => {
+    window.stall = false;
+    return __beauty.diagnostics()['rVFC 回呼數'];
+  });
+  await page.waitForFunction(n => {
+    const d = __beauty.diagnostics();
+    return d['迴圈模式'] === 'rVFC' && d['rVFC 回呼數'] >= n+3;
+  }, beforeRecovery, {timeout:2000});
+  const recovered = await diagnostics(page);
+  assert.equal(recovered['迴圈模式'],'rVFC');
+  assert.equal(JSON.parse(recovered['fallback 紀錄']).filter(x => x.includes('rAF → rVFC')).length,1);
+  console.log('通過 T16：rAF 期間偵測到回呼恢復，兩秒內切回 rVFC 並留下紀錄');
   const frozen = await page.evaluate(() => {
     document.querySelector('#preview').dispatchEvent(new WebGLContextEvent('webglcontextlost', {
       statusMessage:'模擬預覽中斷',
@@ -294,10 +330,20 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v3'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v4'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
+}
+
+// Measure the active loop separately from the first SwiftShader GPU compilation.
+// Finish a real detection and turn effects off before starting each timed case.
+async function warmDetector(page) {
+  await page.fill('#eye','1');
+  await page.waitForFunction(() => __beauty.diagnostics()['空結果次數'] > 0);
+  await page.fill('#eye','0');
+  await page.locator('#status').filter({hasText:'鏡像預覽'}).waitFor();
+  return page.evaluate(() => __beauty.diagnostics());
 }
 
 async function inferenceTests() {
@@ -312,18 +358,21 @@ async function inferenceTests() {
     });
   });
   assert.deepEqual(strides,[1,2,2,3,3,4,3,2,1]);
+  const baseline = await warmDetector(page);
   await page.evaluate(() => __beauty.setDetectDelay(120));
   const before = await page.evaluate(() => draws);
   await page.fill('#smooth','50');
-  await page.waitForFunction(() => __beauty.diagnostics()['推論次數'] >= 6, null, { timeout:6000 });
+  await page.waitForFunction(n => __beauty.diagnostics()['空結果次數'] >= n+6,
+    baseline['空結果次數'], { timeout:6000 });
   const { frames, d } = await page.evaluate(() => ({ frames:draws, d:__beauty.diagnostics() }));
   assert.equal(+d['降頻倍率'],4);
   assert.ok(+d['推論平均 (ms)'] >= 120);
-  assert.ok(frames-before > +d['推論次數']*2, JSON.stringify(d));
+  const detections = d['推論次數'] - baseline['推論次數'];
+  assert.ok(detections >= 6 && frames-before > detections*2, JSON.stringify(d));
   assert.equal(d['推論尺寸'], '480×270');
   assert.equal(d['推論執行緒'], 'Worker');
   await shot(page,'slow');
-  console.log('通過 T3：慢推論自動降頻', frames-before, '格，推論', d['推論次數'], '次');
+  console.log('通過 T3：慢推論自動降頻', frames-before, '格，推論', detections, '次');
   await page.evaluate(() => {
     __beauty.setDetectDelay(0);
     __beauty.setDetectError('測試推論異常');
@@ -370,6 +419,7 @@ async function pixels(page) {
         ...(w === 480 && {
           right: region(130,300,60,32), left: region(290,300,60,32),
           face: region(150,410,180,70), outside: region(0,0,70,150),
+          forehead: region(200,55,26,30), above: region(210,2,60,8),
           lip: region(215,541,50,16), brow: region(138,252,44,6),
           hair: region(238,150,4,60), all: region(0,0,w,h),
         }),
@@ -400,9 +450,154 @@ async function syntheticPoints(page) {
   });
 }
 
+async function renderTests() {
+  const { page } = await open('portrait');
+  await start(page);
+  await syntheticPoints(page);
+  const batch = async change => {
+    const index = await page.evaluate(change);
+    await page.waitForFunction(n => renderLog.length >= n+5, index);
+    return page.evaluate(n => renderLog.slice(n,n+5), index);
+  };
+  const plain = await batch(() => {
+    __beauty.setLandmarkOverride(() => points);
+    return renderLog.length;
+  });
+  assert.ok(plain.every(f => f.passes === 1 && f.uploads === 0), JSON.stringify(plain));
+  const active = await batch(() => {
+    for (const id of ['eye','smooth']) {
+      const slider = document.getElementById(id);
+      slider.value = '100';
+      slider.dispatchEvent(new Event('input'));
+    }
+    return renderLog.length;
+  });
+  assert.deepEqual(active.map(f => f.uploads), [1,0,0,0,0]);
+  assert.ok(active.every(f => f.passes === 3), JSON.stringify(active));
+  const updated = await batch(() => {
+    points[10].y += .02;
+    __beauty.setLandmarkOverride(() => points.map(p => ({...p})));
+    return renderLog.length;
+  });
+  assert.deepEqual(updated, active);
+  await page.click('#advanced summary');
+  await page.check('#eye-split');
+  for (const id of ['eye-left','eye-right','open-left','open-right']) await page.fill('#'+id,'100');
+  await page.waitForFunction(() => __beauty.diagnostics()['找到臉次數'] >= 4);
+  const fps = await page.evaluate(async () => {
+    const start = performance.now(), first = draws;
+    await new Promise(resolve => setTimeout(resolve,2000));
+    return (draws-first)*1000/(performance.now()-start);
+  });
+  assert.ok(fps > 0);
+  const d = await diagnostics(page);
+  assert.equal(d['生效美膚'],'100');
+  assert.equal(d['左眼倍率'],'1.250');
+  assert.equal(d['右眼睜開倍率'],'1.300');
+  assert.equal(d['繪製路徑'], '多段 270×480');
+  assert.equal(d['遮罩尺寸'], '135×240');
+  assert.equal(+d['遮罩上傳次數'], 2);
+  assert.match(d['GPU 繪製時間 (ms)'], /^(未提供|\d+\.\d+)$/);
+  await page.locator('#diagnostics').filter({hasText:/繪 \d+\.\d ms/}).waitFor();
+  await shot(page,'portrait');
+  console.log('通過 T11：1080×1920 原圖單次繪製，美膚多段繪製，遮罩只上傳兩次，全開繪製 fps',fps.toFixed(1),'GPU ms',d['GPU 繪製時間 (ms)']);
+  await page.context().close();
+}
+
+async function shaderTest() {
+  const {finalFragment} = await import('../beauty/shaders.mjs');
+  assert.ok(finalFragment?.includes('void main()'));
+  const samples = finalFragment.match(/\b(?:texture\w*|texelFetch)\s*\(/g) || [];
+  assert.ok(samples.length > 0 && samples.length <= 6, '最終 pass 取樣數 '+samples.length);
+  assert.doesNotMatch(finalFragment, /\b(for|while|do)\b/);
+  console.log('通過 T12：最終 pass 無迴圈，靜態取樣數',samples.length);
+}
+
+async function faceReturnTest() {
+  const { page } = await open('texture');
+  await syntheticPoints(page);
+  await page.evaluate(() => {
+    window.inView = true;
+    __beauty.setDetectOverride(() => inView ? points : null);
+  });
+  await start(page);
+  await page.fill('#eye','100');
+  await page.waitForFunction(() => __beauty.diagnostics().activeEffects);
+  const initial = await page.evaluate(() => __beauty.diagnostics()['推論組合']);
+  assert.equal(initial,'Worker+GPU');
+  const startTime = await page.evaluate(() => {
+    window.inView = false;
+    return performance.now();
+  });
+  const warning = '美顏沒有啟動：找不到臉';
+  await page.locator('#status').filter({hasText:warning}).waitFor({timeout:4000});
+  assert.ok(await page.evaluate(t => performance.now()-t >= 2000, startTime));
+  await page.waitForFunction(() => __beauty.diagnostics()['空結果次數'] >= 100);
+  const away = await diagnostics(page);
+  assert.equal(away['推論組合'],initial);
+  assert.equal(away['此組合曾找到臉'],'是');
+  assert.equal(away.activeEffects,'false');
+  assert.equal(await page.textContent('#status'),warning);
+  await page.evaluate(() => { window.inView = true; });
+  await page.waitForFunction(() => __beauty.diagnostics().activeEffects);
+  assert.equal(await page.textContent('#status'),'鏡像預覽');
+  const back = await diagnostics(page);
+  assert.equal(back['推論組合'],initial);
+  assert.doesNotMatch(back.fallback,/Worker\+/);
+  await page.context().close();
+  console.log('通過 T10、T14：找到臉後連續 100 次空結果只提示，回到鏡頭前仍用原組合');
+}
+
+async function visibilityTest() {
+  const { page } = await open('constant');
+  await start(page);
+  await warmDetector(page);
+  await page.evaluate(() => {
+    window.setHidden = hidden => {
+      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+      Object.defineProperty(document,'visibilityState',{configurable:true,value:hidden?'hidden':'visible'});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    __beauty.setDetectOverride(() => []);
+  });
+  await page.fill('#eye','100');
+  await page.waitForFunction(() => {
+    const d = __beauty.diagnostics();
+    return d['迴圈模式'] === 'rVFC' && d['連續空結果次數'] >= 3;
+  });
+  const [before, hidden, grace, stalled] = await page.evaluate(async () => {
+    const read = () => __beauty.diagnostics();
+    const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+    const before = read();
+    setHidden(true);
+    await wait(700);
+    const hidden = read();
+    setHidden(false);
+    await wait(800);
+    const grace = read();
+    window.stall = true;
+    setHidden(true);
+    await wait(700);
+    setHidden(false);
+    await wait(800);
+    window.stall = false;
+    return [before,hidden,grace,read()];
+  });
+  assert.equal(hidden['推論次數'],before['推論次數']);
+  assert.ok(grace['空結果次數'] > hidden['空結果次數']);
+  for (const phase of [hidden,grace,stalled]) {
+    assert.equal(phase['連續空結果次數'],before['連續空結果次數']);
+    assert.equal(phase['迴圈模式'],'rVFC');
+    assert.deepEqual(phase['fallback 紀錄'],before['fallback 紀錄']);
+  }
+  await page.waitForFunction(n => __beauty.diagnostics()['連續空結果次數'] > n,
+    before['連續空結果次數'], {timeout:2500});
+  await page.context().close();
+  console.log('通過 T17：背景與回到前景第一秒不累計連續空結果，也不觸發 watchdog');
+}
+
 async function emptyResultTests() {
   const { page } = await open('texture');
-  await start(page);
   await syntheticPoints(page);
   await page.evaluate(() => {
     window.attempts = {};
@@ -411,11 +606,9 @@ async function emptyResultTests() {
       return combo === 'Worker+CPU' ? [] : null;
     });
   });
-  const startTime = await page.evaluate(() => performance.now());
+  await start(page);
   await page.fill('#eye','100');
   const warning = '美顏沒有啟動：找不到臉';
-  await page.locator('#status').filter({hasText:warning}).waitFor({timeout:4000});
-  assert.ok(await page.evaluate(t => performance.now()-t >= 2000, startTime));
   await page.waitForFunction(() => attempts['主執行緒+CPU'] >= 34);
   const tries = await page.evaluate(() => attempts);
   assert.deepEqual(Object.keys(tries),['Worker+GPU','Worker+CPU','主執行緒+CPU']);
@@ -424,6 +617,7 @@ async function emptyResultTests() {
   const d = await diagnostics(page);
   assert.equal(d['推論組合'],'主執行緒+CPU');
   assert.equal(d['找到臉次數'],'0');
+  assert.equal(d['此組合曾找到臉'],'否');
   assert.ok(+d['空結果次數'] >= 94);
   assert.equal(d.activeEffects,'false');
   // The rVFC watchdog may also fire during a slow CPU initialization.
@@ -438,18 +632,19 @@ async function emptyResultTests() {
   assert.equal(await page.textContent('#status'),'鏡像預覽');
   assert.ok((await pixels(page)).right.changed > 500);
   await page.context().close();
-  console.log('通過 T6、T10：連續空結果依序切換、停在主執行緒 CPU、無臉提示與恢復',tries,d['fallback 紀錄']);
+  console.log('通過 T6、T15：從啟動就回空，連續 30 次才依序切換、停在主執行緒 CPU、無臉提示與恢復',tries,d['fallback 紀錄']);
 
   const {page:recovered} = await open('texture');
-  await start(recovered);
   await syntheticPoints(recovered);
   await recovered.evaluate(() => __beauty.setDetectOverride(combo => combo === 'Worker+GPU' ? [] : points));
+  await start(recovered);
   await recovered.fill('#eye','100');
   await recovered.fill('#smooth','80');
   await recovered.waitForFunction(() => __beauty.diagnostics()['找到臉次數'] >= 31);
   const info = await diagnostics(recovered);
   assert.equal(info['推論組合'],'Worker+CPU');
   assert.equal(info['空結果次數'],'30');
+  assert.equal(info['此組合曾找到臉'],'是');
   assert.equal(JSON.parse(info['fallback 紀錄']).filter(entry => entry.includes('Worker+')).length,1);
   assert.equal(info['最近一次特徵點數'],'478');
   assert.equal(info['右眼中心 (px)'],'160.0, 316.0');
@@ -471,7 +666,7 @@ async function emptyResultTests() {
   await recovered.waitForFunction(() => {
     const c = document.querySelector('#landmarks');
     const pixel = (x,y) => c.getContext('2d').getImageData(x,y,1,1).data[3];
-    return pixel(118,316) && pixel(362,316) && pixel(240,100);
+    return pixel(118,316) && pixel(362,316) && pixel(240,22) && !pixel(240,100);
   });
   assert.ok(await recovered.isVisible('#landmarks'));
   assert.ok(await recovered.evaluate(() => {
@@ -537,6 +732,9 @@ async function textureTest() {
   assert.ok(r.face.before > 0 && r.face.after <= .5*r.face.before, JSON.stringify(r));
   console.log('通過 T8：膚色雜訊區域相鄰像素差下降', (100*(1-r.face.after/r.face.before)).toFixed(1)+'%');
   for (const k of ['outside','lip','brow','left','right','hair']) assert.ok(r[k].max <= 2, k+' '+r[k].max);
+  assert.ok(r.forehead.before > 0 && r.forehead.after <= .5*r.forehead.before, JSON.stringify(r.forehead));
+  assert.ok(r.above.max <= 2, JSON.stringify(r.above));
+  console.log('通過 T13：延伸額頭局部對比下降', (100*(1-r.forehead.after/r.forehead.before)).toFixed(1)+'%，上方不變');
   await slider('smooth',0);
   assert.ok((await pixels(page)).all.max <= 2);
   await page.evaluate(() => shrinkRight());
@@ -617,7 +815,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v3');
+  assert.equal(fields['測試頁版本'],'beauty-spike v4');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -640,12 +838,16 @@ try {
   await once(server,'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  await shaderTest();
+  await faceReturnTest();
+  await visibilityTest();
   await emptyResultTests();
   await loopTests();
   await inferenceTests();
   await cameraTest();
   await textureTest();
   console.log('通過：紋理、雙眼與單眼形變、按住看原圖、美膚遮罩與無臉還原');
+  await renderTests();
   for (const [mode, message] of Object.entries({
     gl:/WebGL2/, missing:/模型/, denied:/允許.*相機/, insecure:/HTTPS/, capture:/captureStream/, recorder:/MediaRecorder/,
   })) {

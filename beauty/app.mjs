@@ -157,31 +157,37 @@ $('start').onclick = async () => {
   record.textContent = '錄 ' + duration + ' 秒';
   const video = $('source');
   const d = diagnostics = createDiagnostics(video);
+  let missingSince;
+  function updateStatus(now) {
+    const status = missingSince == null ? '鏡像預覽' :
+      now - missingSince >= 2000 ? '美顏沒有啟動：找不到臉' : '尋找臉部中';
+    if ($('status').textContent !== status) $('status').textContent = status;
+  }
   function onReady() {
     show('studio');
-    let time = performance.now(), frames = 0;
+    let time = performance.now(), frames = 0, drawMs = 0;
     $('diagnostics').textContent = d.summary();
     // Independent of the camera loop, including before its first callback.
     fpsTimer = setInterval(() => {
       const now = performance.now();
-      $('diagnostics').textContent = d.summary();
+      if (missingSince != null) updateStatus(now);
       if (now-time >= 950) {
+        d.recentDraw = (d.drawMs-drawMs) / Math.max(1,d.frames-frames);
+        drawMs = d.drawMs;
         $('fps').textContent = ((d.frames-frames)*1000/(now-time)).toFixed(1) + ' fps';
         time = now;
         frames = d.frames;
       }
+      $('diagnostics').textContent = d.summary();
     }, 500);
   }
-  let missingSince;
   function onFrame(start, end, face, enabled) {
     if (!current.model) return;
     if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = false;
     if (stats && recorder.state === 'recording') measure(start, end, face);
     if (!enabled || face) missingSince = undefined;
     else missingSince ??= start;
-    const status = !enabled || face ? '鏡像預覽' :
-      start - missingSince >= 2000 ? '美顏沒有啟動：找不到臉' : '尋找臉部中';
-    if ($('status').textContent !== status) $('status').textContent = status;
+    updateStatus(end);
   }
   function onInference(start, ms) {
     if (stats && start >= stats.started && recorder.state === 'recording') {
@@ -212,6 +218,7 @@ function reportFields(blob, elapsed) {
     '平均 fps':(frames/elapsed).toFixed(2),
     '處理格數':frames, '最慢一格 (ms)':max.toFixed(2),
     '推論平均 (ms)':(infer/Math.max(stats.detections,1)).toFixed(2), '繪製平均 (ms)':mean(draw),
+    ...diagnostics.renderFields(),
     '超過 40 ms 格數':slow, '超過 40 ms 比例':mean(100*slow)+'%',
     '相鄰格間隔超過 40 ms 次數':gaps,
     '沒偵測到臉的格數':missing,
