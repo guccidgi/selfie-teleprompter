@@ -197,7 +197,119 @@ function facePoints({ right = 80, left = 100, ratio = .21, other = .30, dx = 0, 
   }
   eye([33,133,159,145],300,right,ratio);
   eye([362,263,386,374],700,left,other);
+  p[168] = {x:.5, y:.48};
+  p[234] = {x:.1, y:.56};
+  p[454] = {x:.9, y:.56};
   return p;
+}
+
+function turnedEyeTests() {
+  // Start with two eye sockets facing slightly outwards. Rotating flat, coplanar
+  // eyes would shorten both by the same factor and let a 2D comparison pass.
+  function turn(right, degrees) {
+    const p = facePoints({right,ratio:.25,other:.25});
+    for (const [id,cx] of [[33,300],[133,300],[362,700],[263,700]]) {
+      const a = Math.sign(cx-500)*Math.PI/9;
+      const dx = p[id].x*1000-cx;
+      p[id].x = (cx+dx*Math.cos(a))/1000;
+      p[id].z = dx*Math.sin(a)/1000;
+    }
+    p[168].z = -.05;
+    p[234].z = p[454].z = .10;
+    const a = degrees*Math.PI/180;
+    return p.map(({x,y,z=0}) => ({
+      x:.5+(x-.5)*Math.cos(a)+z*Math.sin(a),y,z:z*Math.cos(a)-(x-.5)*Math.sin(a),
+    }));
+  }
+  function calibrate(points, side='right', store) {
+    const track = createTracker(store);
+    for (let i=0;i<12;i++) track(points,1000,800,{match:true,side,eye:0},i*140);
+    assert.equal(track.calibration.state,'locked');
+    assert.equal(track.calibration.count,12);
+    return track.calibration;
+  }
+  const sizes = [];
+  for (const degrees of [-15,0,15]) {
+    for (const side of ['left','right']) {
+      const {size,open} = calibrate(turn(100,degrees),side);
+      assert.ok(size>=1 && size<=1.03,`等寬，轉頭 ${degrees}°，${side} 卻量到 ${size}`);
+      assert.ok(Math.abs(open-1)<1e-9);
+    }
+    const smaller = turn(88,degrees);
+    const {size} = calibrate(smaller);
+    assert.ok(Math.abs(size-1.12)<=.03);
+    assert.ok(Math.abs(size-100/88)<1e-9);
+    assert.equal(calibrate(smaller,'left').size,1);
+    sizes.push(size);
+  }
+  // Asymmetry of the cheek silhouette alone must not magnify either eye.
+  const skewed = turn(100,0);
+  skewed[454].x = .78;
+  assert.ok(calibrate(skewed).size<=1.03);
+  console.log('通過：3D 眼寬，右眼小 12%，轉頭 −15°、正面、15°',sizes);
+
+  const gap = fraction => facePoints({right:100,ratio:.3*fraction});
+  for (const [fraction,expected] of [[.6,1.5],[.8,1.25]]) {
+    const {size,open} = calibrate(gap(fraction));
+    assert.ok(size<=1.03 && Math.abs(open-expected)<1e-9);
+  }
+  // A 14.4 px projected lid gap with 19.2 px of depth is really 24 px.
+  const tilted = gap(.48);
+  tilted[145].z = .0192;
+  assert.ok(Math.abs(calibrate(tilted).open-1.25)<1e-9);
+  const changing = createTracker();
+  const opts = {match:true,side:'right',eye:0,matchStrength:50};
+  changing(gap(.48),1000,800,opts,0);
+  for (let i=1;i<12;i++) changing(tilted,1000,800,opts,140*i);
+  assert.ok(Math.abs(changing.calibration.open-1.25)<1e-9,'只有 z 變化時仍要採用最新量測');
+  for (const width of [55,80,90,100]) for (const height of [12,18,24,29,30]) {
+    const {size,open} = calibrate(facePoints({right:width,ratio:height/width}));
+    assert.ok(size>=1 && size<=1.2 && open>=1 && open<=1.5);
+    assert.ok(width*size<=100*1.03+1e-9);
+    assert.ok(height*size*open<=30*1.03+1e-9);
+  }
+  // If the target eye is already wider, opening it must not overcorrect its height.
+  const wide = calibrate(facePoints({right:120,ratio:24/120}));
+  assert.equal(wide.size,1);
+  assert.ok(wide.open>=1.25 && 24*wide.open<=30*1.03+1e-9);
+  console.log('通過：3D 眼瞼距離、自動大小與睜開上限、補後尺寸不超過基準 103%');
+
+  const d = createDiagnostics({},opts);
+  for (const [id,x] of [[454,.776],[234,.224]]) {
+    const points = turn(100,0);
+    points[id].x = x;
+    const track = createTracker();
+    track(points,1000,800,opts,0);
+    d.calibration = track.calibration;
+    assert.equal(track.calibration.count,0);
+    assert.equal(d.eyeFields()['被拒原因'],'臉太側');
+    assert.equal(d.eyeFields()['半臉寬比（窄側／寬側）'],'0.690');
+  }
+  const front = turn(88,0), frontRight = calibrate(front);
+  d.calibration = calibrate(turn(88,15));
+  assert.equal(d.eyeFields()['兩眼寬度比（被補眼／基準眼）'],'0.880');
+
+  for (const version of [undefined,1,2]) {
+    let record = {size:1.15,open:1,baseline:.25,count:17};
+    if (version) record.version = version;
+    const store = {load:() => record,save:(_,value) => {record=value;}};
+    calibrate(front,'right',store);
+    assert.equal(record.version,3);
+    assert.equal(record.size,frontRight.size);
+    const next = createTracker(store);
+    next(turn(100,0),1000,800,opts,0);
+    assert.equal(next.calibration.state,'locked');
+    assert.equal(next.calibration.size,frontRight.size);
+  }
+  d.calibration = {...frontRight,size:1.2,open:1.5};
+  assert.equal(d.eyeMatchLabel(),'已校正：放大 10%、睜開 25%');
+  opts.matchStrength = 100;
+  assert.equal(d.eyeMatchLabel(),'已校正：放大 20%、睜開 50%');
+  opts.eye = 100;
+  assert.equal(d.eyeMatchLabel(),'已校正：放大 12%、睜開 50%'); // 1.4 / 1.25
+  d.calibration = calibrate(turn(100,0));
+  assert.equal(d.eyeMatchLabel(),'這一眼沒有比較小，沒有調整');
+  console.log('通過：臉太側拒收、舊版重新校正、按強度與上限顯示補償量');
 }
 
 function narrowEyeTests() {
@@ -211,16 +323,16 @@ function narrowEyeTests() {
   assert.ok(Math.abs(track.calibration.baseline-.06)<1e-9);
   for (let i=0;i<180;i++) {
     const eye = frame(1600+i*33);
-    assert.equal(eye.size,1.4);
-    assert.equal(eye.open,1.4);
+    assert.equal(eye.size,1.2);
+    assert.equal(eye.open,1.5);
   }
   // 0.06 × 45% = 0.027. Only measurements below that threshold release open.
-  assert.equal(frame(7600,{ratio:.027}).open,1.4);
-  let previous = 1.4;
-  for (const [ratio,goal] of [[.026,1],[.06,1.4]]) {
+  assert.equal(frame(7600,{ratio:.027}).open,1.5);
+  let previous = 1.5;
+  for (const [ratio,goal] of [[.026,1],[.06,1.5]]) {
     for (let i=0;i<6;i++) {
       const eye = frame((goal===1 ? 7700 : 8000)+i*33,{ratio});
-      assert.equal(eye.size,1.4);
+      assert.equal(eye.size,1.2);
       assert.ok(Math.abs(eye.open-previous)<=.100001);
       assert.ok(goal===1 ? eye.open<=previous : eye.open>=previous);
       previous = eye.open;
@@ -255,7 +367,7 @@ function narrowEyeTests() {
   assert.equal(d.eyeFields()['被拒原因'],'寬度比超出範圍');
 
   // An old saved scale without an eyelid baseline must be measured again.
-  let saved = {size:1.2,open:1.3,count:25};
+  let saved = {version:3,size:1.2,open:1.3,count:25};
   const store = {load:() => saved, save:(_,value) => { saved=value; }};
   const upgrade = createTracker(store);
   for (const [i,change] of [{right:50,ratio:.06},{right:200,ratio:.035},{ratio:.16}].entries()) {
@@ -267,24 +379,24 @@ function narrowEyeTests() {
   assert.equal(saved.count,3);
   assert.ok(Math.abs(saved.baseline-.06)<1e-9);
   const restored = createTracker(store);
-  assert.equal(restored(facePoints(narrow),1000,800,opts,0).right.open,1.4);
+  assert.equal(restored(facePoints(narrow),1000,800,opts,0).right.open,1.5);
   assert.equal(restored.calibration.state,'locked');
   console.log('通過：窄眼校正、45% 閉眼門檻、拒絕原因與舊校正值更新');
 }
 
 function eyeTests() {
-  const partial = createTracker({load:() => ({size:1.3,open:1.4,baseline:.21,count:15})});
+  const partial = createTracker({load:() => ({version:3,size:1.2,open:1.5,baseline:.21,count:15})});
   const custom = {split:true,left:{size:30,open:0},right:{size:60,open:0},match:true,side:'right'};
   const adjust = matchStrength => partial(facePoints(),1000,800,{...custom,matchStrength});
   assert.equal(adjust(0).right.size,1.15);
   assert.ok(!partial.calibration);
   const half = adjust(50);
-  assert.ok(Math.abs(half.right.size-1.15*1.15)<1e-10);
-  assert.equal(half.right.open,1.2);
+  assert.ok(Math.abs(half.right.size-1.15*1.10)<1e-10);
+  assert.equal(half.right.open,1.25);
   assert.equal(half.left.size,1.075);
   assert.equal(half.left.open,1);
-  assert.equal(adjust(100).right.size,1.4);
-  assert.equal(adjust(100).right.open,1.4);
+  assert.ok(Math.abs(adjust(100).right.size-1.38)<1e-10);
+  assert.equal(adjust(100).right.open,1.5);
   console.log('通過：補齊按比例套用大小和睜開倍率、保留左右眼調整與倍率上限');
 
   const options = { match:true, side:'right', eye:0 };
@@ -314,8 +426,8 @@ function eyeTests() {
   assert.ok(range(old.slice(60))>.1);
   assert.equal(range(sizes),0);
   assert.equal(range(opens),0);
-  assert.ok(Math.abs(sizes[0]-1.25)<.001);
-  assert.equal(opens[0],1.4);
+  assert.ok(Math.abs(sizes[0]-1.2)<.001);
+  assert.ok(Math.abs(opens[0]-.30/.21)<1e-9);
   const locked = { ...track.calibration };
   tick(59000,null);
   const back = tick(60000,facePoints({ left:45, other:.04 }));
@@ -323,8 +435,8 @@ function eyeTests() {
   assert.equal(back.open,opens[0]);
   assert.deepEqual(track.calibration,locked);
   for (const closing of [true,false]) {
-    let last = closing ? 1.4 : 1;
-    const goal = closing ? 1 : 1.4;
+    let last = closing ? opens[0] : 1;
+    const goal = closing ? 1 : opens[0];
     for (let i=0; i<10; i++) {
       const eye = tick((closing ? 61000 : 62000)+i*33,facePoints({ ratio:closing ? .01 : .21 }));
       assert.equal(eye.size,sizes[0]);
@@ -882,6 +994,65 @@ function checkBrowProfiles(off,strong) {
   }
 }
 
+async function eyeSeamTest() {
+  const {page} = await open();
+  const result = await page.evaluate(async () => {
+    const {createRenderer} = await import('./beauty/shaders.mjs');
+    const {inverseEye} = await import('./beauty/landmarks.mjs');
+    // Exact 8-bit horizontal and vertical ramps. Feed the production WebGL
+    // renderer directly to avoid camera encoding and chroma subsampling.
+    const source = document.createElement('canvas'), n = 256;
+    source.width = source.videoWidth = source.height = source.videoHeight = n;
+    const ctx = source.getContext('2d'), ramp = ctx.createImageData(n,n);
+    for (let y=0;y<n;y++) for (let x=0;x<n;x++)
+      ramp.data.set([x,y,(x+y)>>1,255],4*(y*n+x));
+    ctx.putImageData(ramp,0,0);
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const renderer = createRenderer(gl,{});
+    const eye = {x:128,y:128,radius:96};
+    function read(scale) {
+      renderer.draw(source,scale && {left:{...eye,...scale},right:{...eye,size:1,open:1},cheek:0,chin:0});
+      const data = new Uint8Array(n*n*4);
+      gl.readPixels(0,0,n,n,gl.RGBA,gl.UNSIGNED_BYTE,data);
+      return data;
+    }
+    const off = read(null);
+    const results = [{size:1.2,open:1.5},{size:1.25,open:1},{size:1.4,open:1.5}].map(scale => {
+      const on = read(scale);
+      let peak = 0, extra = 0, outside = 0, rim = 0, slope = 0;
+      for (let y=1;y<n-1;y++) for (let x=1;x<n-1;x++) {
+        const r = Math.hypot(x+.5-eye.x,y+.5-eye.y);
+        for (let c=0;c<2;c++) {
+          const i = 4*(y*n+x)+c, delta = Math.abs(on[i]-off[i]);
+          peak = Math.max(peak,delta);
+          if (r>=eye.radius+2) outside = Math.max(outside,delta);
+          if (r>=eye.radius-2) rim = Math.max(rim,delta);
+          for (const step of [4,4*n]) {
+            const change = (on[i+step]-on[i])-(off[i+step]-off[i]);
+            extra = Math.max(extra,Math.abs(change));
+          }
+        }
+      }
+      for (const epsilon of [.01,.001]) {
+        const p = {x:eye.x,y:eye.y+eye.radius-epsilon};
+        slope = Math.max(slope,Math.abs(inverseEye(p,eye,scale).y-p.y)/epsilon);
+      }
+      return {peak,extra,outside,rim,slope};
+    });
+    renderer.close();
+    return results;
+  });
+  await page.context().close();
+  console.log('眼周漸層：峰值位移、相鄰增量、半徑外、邊緣、邊界斜率',result);
+  for (const {peak,extra,outside,rim,slope} of result) {
+    assert.ok(peak>=5,'確認實際套用形變');
+    assert.ok(extra<=1,'相鄰像素差增量最多一階');
+    assert.equal(outside,0);
+    assert.equal(rim,0);
+    assert.ok(slope<.00001);
+  }
+}
+
 async function newEffectsTest() {
   const { page } = await open('grid');
   await start(page);
@@ -1034,7 +1205,7 @@ async function renderTests() {
   await page.fill('#eye','40');
   for (const id of Object.keys(additions)) await page.fill('#'+id,id==='chin'?'60':'100');
   await page.evaluate(() => localStorage.setItem('tp.eyeMatch',JSON.stringify({
-    right:{size:1.2,open:1.3,count:15,baseline:.2}
+    right:{version:3,size:1.2,open:1.3,count:15,baseline:.2}
   })));
   await page.check('#eye-match');
   await page.selectOption('#eye-match-side','right');
@@ -1301,13 +1472,13 @@ async function textureTest() {
   await page.evaluate(() => shrinkRight());
   await page.check('#eye-match');
   await page.selectOption('#eye-match-side','right');
-  await page.getByText('看鏡頭 2 秒，正在量兩眼大小',{exact:true}).waitFor({timeout:4000});
+  await page.getByText('請正對鏡頭 2 秒，正在量兩眼大小',{exact:true}).waitFor({timeout:4000});
   assert.ok((await pixels(page)).all.max <= 2);
   await page.getByText('已校正',{exact:true}).waitFor({timeout:7500});
   const locked = await diagnostics(page);
   assert.equal(locked['校正狀態'],'已校正');
-  assert.equal(locked['固定 size'],'1.313');
-  assert.equal(locked['固定 open'],'1.400');
+  assert.equal(locked['固定 size'],'1.200');
+  assert.equal(locked['固定 open'],'1.500');
   assert.equal(locked['基準睜開比'],'0.375');
   assert.equal(locked['兩眼寬度比（被補眼／基準眼）'],'0.762');
   assert.equal(locked['最近一筆是否接受'],'是');
@@ -1320,14 +1491,14 @@ async function textureTest() {
   await page.locator('#eye').scrollIntoViewIfNeeded();
   assert.ok(await page.locator('#eye').isEnabled());
   const aligned = +(await diagnostics(page))['右眼倍率'];
-  assert.equal(aligned,1.313);
+  assert.equal(aligned,1.200);
   for (const value of [20,100]) {
     await slider('eye',value);
     await pixels(page);
     const d = await diagnostics(page);
     const linked = 1+.25*value/100;
     assert.equal(+d['左眼倍率'],linked);
-    assert.ok(Math.abs(+d['右眼倍率']-Math.min(1.4,84/64*linked)) < .001);
+    assert.ok(Math.abs(+d['右眼倍率']-Math.min(1.4,1.2*linked)) < .001);
   }
   await slider('eye',0);
   console.log('通過 T22：單眼補償後兩眼一起放大，總倍率上限 1.4');
@@ -1338,7 +1509,7 @@ async function textureTest() {
   assert.ok((await pixels(page)).all.max <= 2);
   await page.evaluate(() => shrinkRight());
   await page.selectOption('#eye-match-side','right');
-  await page.waitForFunction(() => __beauty.diagnostics()['右眼倍率']==='1.313');
+  await page.waitForFunction(() => __beauty.diagnostics()['右眼倍率']==='1.200');
   assert.equal((await diagnostics(page))['校正樣本數'],locked['校正樣本數']);
   for (const id of Object.keys(additions)) await slider(id,100);
   await page.click('#record');
@@ -1430,6 +1601,7 @@ async function cameraTest() {
 }
 
 try {
+  turnedEyeTests();
   narrowEyeTests();
   eyeMotion(1);
   eyeMotion(3);
@@ -1441,6 +1613,7 @@ try {
   browser = await launch();
   await panelLayoutTests();
   await shaderTest();
+  await eyeSeamTest();
   await newEffectsTest();
   await faceReturnTest();
   await visibilityTest();

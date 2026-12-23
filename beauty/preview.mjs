@@ -1,11 +1,12 @@
 import { createPipeline } from './pipeline.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
 import { restrictFetch } from './detector.mjs';
+import { validEyeMatch } from './landmarks.mjs';
 
 // Module initialization runs once, even across multiple takes.
 restrictFetch();
 
-// Persist only the fixed scales, natural opening and count, separately for each eye.
+// Keep only current calibration records, separately for each eye.
 const eyeKey = 'tp.eyeMatch';
 function readEyes() {
   const eyes = {};
@@ -13,9 +14,9 @@ function readEyes() {
     const data = JSON.parse(localStorage.getItem(eyeKey));
     for (const side of ['left','right']) {
       const value = data?.[side];
-      if (Number.isInteger(value?.count) && value.count > 0 &&
-          [value.size,value.open].every(n => Number.isFinite(n) && n >= 1 && n <= 1.4)) {
-        eyes[side] = { size:value.size, open:value.open, count:value.count, baseline:value.baseline };
+      if (validEyeMatch(value)) {
+        const {version,size,open,count,baseline} = value;
+        eyes[side] = {version,size,open,count,baseline};
       }
     }
   } catch { /* Storage may be unavailable or corrupt. */ }
@@ -33,8 +34,8 @@ const eyeStore = {
 };
 
 function calibrationMessage(c, now) {
-  if (c?.state === 'measuring') return '看鏡頭 2 秒，正在量兩眼大小';
-  if (c?.state === 'empty') return '未能校正，請正面看鏡頭再按「重新校正」';
+  if (c?.state === 'measuring') return '請正對鏡頭 2 秒，正在量兩眼大小';
+  if (c?.state === 'empty') return '未能校正，請正對鏡頭再按「重新校正」';
   if (c?.finished != null && now-c.finished < 1600) return '已校正';
   return '';
 }

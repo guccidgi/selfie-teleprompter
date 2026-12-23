@@ -200,7 +200,8 @@ textarea::placeholder { color: #939fa8 }
 #beauty-notices:not(:has(:is(#recalibrate, #eye-notice, #beauty-status):not([hidden]))) { display: none }
 #beauty-messages { flex: 1; display: grid; justify-items: center; text-align: center }
 #beauty-caption { color: #cad3da; font-size: 13px; line-height: 18px }
-#beauty-messages:has(#eye-notice:not([hidden])) #beauty-caption { display: none }
+#beauty-messages:has(#eye-notice:not([hidden])) #beauty-caption:not([data-locked]),
+#beauty-caption[data-locked]:not([hidden]) ~ #eye-notice { display: none }
 #beauty-panel #recalibrate { width: 80px; color: var(--mint); background: #183d34 }
 #beauty-cancel, #beauty-done { width: 52px; font-size: 22px; border-radius: 12px }
 #beauty-done { background: #edf6f4; color: #142521 }
@@ -805,8 +806,8 @@ new ResizeObserver(measure).observe($('window'));
 
 // Beauty. Keep the old presets only for migrating unversioned preferences.
 const beautyNames = {
-  smooth:'美膚', eye:'眼睛', brow:'眉毛', cheek:'蘋果肌',
-  folds:'法令紋', forehead:'抬頭紋', chin:'尖下巴', match:'單眼補齊',
+  smooth:'美膚', eye:'大眼', brow:'眉毛', cheek:'蘋果肌',
+  folds:'法令紋', forehead:'抬頭紋', chin:'尖下巴', match:'大小眼',
 };
 const legacyLevels = {
   smooth:[0,40,70], eye:[0,20,40], brow:[0,50,100], cheek:[0,50,100],
@@ -886,10 +887,10 @@ function updateCalibrationLabel() {
   const caption = $('beauty-caption');
   caption.hidden = feature!=='match';
   if (!caption.hidden) {
-    const calibration = beautyRun?.diagnostics?.calibration;
-    const locked = calibration?.state==='locked' && calibration.side===effects.side;
-    caption.textContent = !effects.match ? '補齊已關閉，調高數值即可啟用' :
-      locked ? '已校正　另一隻眼不會動' : '左右以本人為準　另一隻眼不會動';
+    const summary = beautyRun?.diagnostics?.eyeMatchLabel();
+    caption.toggleAttribute('data-locked',!!summary);
+    caption.textContent = !effects.match ? '大小眼已關閉，調高數值即可啟用' :
+      summary || '左右以本人為準　另一隻眼不會動';
   }
 }
 function renderBeauty() {
@@ -964,8 +965,9 @@ async function loadBeauty() {
           preview.after(canvas);
           renderBeauty();
         }
-        if (run.calibration !== diagnostics.calibration?.state) {
-          run.calibration = diagnostics.calibration?.state;
+        // Switching between two saved sides changes the record, not its state.
+        if (run.calibration !== diagnostics.calibration) {
+          run.calibration = diagnostics.calibration;
           updateCalibrationLabel();
         }
         const missing = since != null && end - since >= 2000;

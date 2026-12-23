@@ -75,7 +75,10 @@ vec2 offsetAt(vec2 p, vec3 eye, vec2 scale) {
   vec2 delta = p - eye.xy;
   float d = length(delta);
   if (d >= eye.z) return vec2(0.);
-  float weight = 1. - smoothstep(.7, 1., d / eye.z);
+  // Spread the return to the original image over the outer 70%. Evaluate
+  // from the rim inwards so the quintic and its first two derivatives vanish there.
+  float t = min(1., (1. - d / eye.z) / .7);
+  float weight = t*t*t*(10. + t*(6.*t - 15.));
   return delta * (1. / scale - 1.) * weight;
 }
 

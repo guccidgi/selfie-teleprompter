@@ -1,4 +1,5 @@
 import { describe } from './detector.mjs';
+import { eyeScales } from './landmarks.mjs';
 
 export const version = 'beauty-spike v7';
 
@@ -54,6 +55,20 @@ export function createDiagnostics(video, settings = {}) {
         'GPU 繪製時間 (ms)':d.gpuMs == null ? '未提供' : d.gpuMs.toFixed(2),
       };
     },
+    eyeMatchLabel() {
+      const c = d.calibration;
+      if (!settings.match || c?.state !== 'locked' || c.side !== settings.side) return '';
+      if (Math.max(c.size,c.open) < 1.005) return '這一眼沒有比較小，沒有調整';
+      // Show the extra compensation on top of manual enlargement, independent
+      // of the short blink ramp. Tiny slider increments can be below 1%.
+      const base = eyeScales(settings,c.side);
+      const applied = eyeScales(settings,c.side,c);
+      const percent = scale => {
+        const n = Math.round((scale-1)*100 + 1e-9);
+        return !n && scale>1+1e-9 ? '<1%' : n+'%';
+      };
+      return '已校正：放大 '+percent(applied.size/base.size)+'、睜開 '+percent(applied.open);
+    },
     eyeFields() {
       const c = settings.match && d.calibration?.side === settings.side && d.calibration;
       const locked = c?.state === 'locked';
@@ -65,6 +80,8 @@ export function createDiagnostics(video, settings = {}) {
         '校正樣本數':c?.count ?? 0,
         '基準睜開比':ratio(c?.baseline),
         '兩眼寬度比（被補眼／基準眼）':ratio(last?.widthRatio),
+        '半臉寬比（窄側／寬側）':ratio(last?.halfRatio),
+        '兩眼睜開高度比（被補眼／基準眼）':ratio(last?.heightRatio),
         '被補眼睜開比':ratio(last?.targetOpen), '另一眼睜開比':ratio(last?.referenceOpen),
         '最近一筆是否接受':!last ? '—' : last.reason ? '否' : '是',
         '被拒原因':last?.reason || '—',
@@ -84,10 +101,10 @@ export function createDiagnostics(video, settings = {}) {
         '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
         '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
-        '美膚':settings.smooth, '眼睛':left===right ? left : '左右分開', '眉毛':settings.brow ?? 0,
+        '美膚':settings.smooth, '大眼':left===right ? left : '左右分開', '眉毛':settings.brow ?? 0,
         '左眼強度':left, '右眼強度':right,
-        '補齊強度':settings.match ? (settings.matchStrength ?? 100) : 0,
-        '單眼補齊':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
+        '大小眼強度':settings.match ? (settings.matchStrength ?? 100) : 0,
+        '大小眼':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
         ...d.eyeFields(),
         '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,
         '生效美膚':d.effects?.smooth ?? 0, activeEffects:!!d.effects,

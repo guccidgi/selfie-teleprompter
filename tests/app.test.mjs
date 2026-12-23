@@ -380,7 +380,7 @@ const choice = (page, label) => page.locator('#beauty-panel').getByRole('button'
 const finishBeauty = page => page.getByRole('button', { name:'完成', exact:true }).tap();
 const beautyValues = page => page.evaluate(() => JSON.parse(localStorage.getItem('tp.beauty')));
 const sliderValue = page => page.inputValue('#beauty-slider');
-const features = ['美膚','眼睛','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴','單眼補齊'];
+const features = ['美膚','大眼','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴','大小眼'];
 async function checkPreview(page, bottom = page.viewportSize().height) {
   const boxes = await page.locator('#preview, #beauty-view').evaluateAll(els => els.map(el => {
     const r = el.getBoundingClientRect(), style = getComputedStyle(el);
@@ -403,6 +403,7 @@ async function checkBeautyMode(page, compare = false) {
   assert.equal(await page.locator('#drawer [role=tab]:visible').count(),2);
   const items = page.locator('#beauty-grid button:visible');
   assert.deepEqual(await items.allTextContents(),features);
+  assert.equal(await page.locator('#beauty-panel button').filter({hasText:/^(眼睛|單眼補齊)$/}).count(),0);
   assert.equal(await page.locator('#beauty-panel button').filter({hasText:/^(關|淡|濃)$/}).count(),0);
   const slider = page.locator('#beauty-panel input[type=range]');
   assert.ok(await slider.isVisible());
@@ -537,7 +538,7 @@ async function slide(page,value) {
 }
 async function setEffect(page, effect, value) {
   await choice(page,effect).tap();
-  assert.equal(await page.isVisible('#beauty-scope'),['眼睛','單眼補齊'].includes(effect));
+  assert.equal(await page.isVisible('#beauty-scope'),['大眼','大小眼'].includes(effect));
   await slide(page,value);
 }
 
@@ -631,7 +632,7 @@ async function beautyRecording(height, effect = '美膚') {
   await camera(page);
   await openBeauty(page);
   assert.deepEqual(await page.locator('#beauty-grid button').allTextContents(),
-    ['美膚','眼睛','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴','單眼補齊']);
+    ['美膚','大眼','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴','大小眼']);
   await choice(page,effect).tap();
   assert.deepEqual(assets, []);
   const enabledAt = await page.evaluate(() => performance.now());
@@ -648,13 +649,13 @@ async function beautyRecording(height, effect = '美膚') {
   assert.ok(await page.isVisible('#compare'));
   assert.ok(await page.isHidden('#diagnostics'));
   await setEffect(page,effect,70);
-  await setEffect(page,'單眼補齊',100);
+  await setEffect(page,'大小眼',100);
   await setEffect(page,effect,0);
-  await choice(page,'單眼補齊').tap();
+  await choice(page,'大小眼').tap();
   assert.match(await page.innerText('#beauty-caption'), /左右以本人為準\s*另一隻眼不會動/);
   await checkBeautyMode(page,true);
   await setEffect(page,effect,37);
-  await setEffect(page,'單眼補齊',0);
+  await setEffect(page,'大小眼',0);
   await choice(page,effect).tap();
   assert.deepEqual(await page.locator('#beauty-grid .enabled').allTextContents(),[effect]);
   await checkBeautyMode(page,true);
@@ -696,7 +697,7 @@ async function beautyRecording(height, effect = '美膚') {
 async function eyeCalibration() {
   const page = await openPage('debug');
   await page.evaluate(() => localStorage.setItem('tp.eyeMatch',
-    JSON.stringify({right:{size:1.1,open:1.2,count:20}})));
+    JSON.stringify({right:{version:2,size:1.1,open:1.2,count:20,baseline:.25}})));
   // Return synthetic coordinates at camera speed, independent of software GPU startup.
   // The other recording tests use the real worker and model.
   await page.addInitScript(() => {
@@ -707,11 +708,17 @@ async function eyeCalibration() {
         if (!window.widths) return this.onmessage({data:{points:null}});
         const { videoWidth:w, videoHeight:h } = document.querySelector('#preview');
         const points = Array.from({length:478}, () => ({x:.5,y:.5}));
+        points[168] = {x:.5,y:.4};
+        points[234] = {x:.2,y:.5};
+        points[454] = {x:.8,y:.5};
         function eye([a,b,u,d],x,width) {
-          points[a] = { x:x-width/2/w, y:.4 };
-          points[b] = { x:x+width/2/w, y:.4 };
-          points[u] = { x, y:.4-12/h };
-          points[d] = { x, y:.4+12/h };
+          // Right eye projects to 80% of its width, with the other 60% along z.
+          const half = width/2/w, projected = a===33 ? .8*half : half;
+          const depth = a===33 ? .6*half : 0;
+          points[a] = { x:x-projected, y:.4, z:depth };
+          points[b] = { x:x+projected, y:.4, z:-depth };
+          points[u] = { x, y:.4-.12*width/h, z:0 };
+          points[d] = { x, y:.4+.12*width/h, z:0 };
         }
         eye([33,133,159,145],.35,widths[0]);
         eye([362,263,386,374],.65,widths[1]);
@@ -722,12 +729,13 @@ async function eyeCalibration() {
   });
   await page.reload();
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('tp.eyeMatch')));
-  const measuring = page.getByText('看鏡頭 2 秒，正在量兩眼大小', { exact:true });
+  const measuring = page.getByText('請正對鏡頭 2 秒，正在量兩眼大小', { exact:true });
   const done = page.getByText('已校正', { exact:true });
+  const caption = text => page.getByText(text,{exact:true}).waitFor({timeout:7500});
   const retry = choice(page,'重新校正');
   await camera(page);
   await openBeauty(page);
-  await choice(page,'單眼補齊').tap();
+  await choice(page,'大小眼').tap();
   assert.ok(await retry.isVisible() && await retry.isDisabled());
   assert.equal(await sliderValue(page),'0');
   await choice(page,'補左眼').tap();
@@ -737,58 +745,67 @@ async function eyeCalibration() {
   await page.evaluate(() => window.widths=[80,100]);
   await slide(page,100);
   await measuring.waitFor();
-  await done.waitFor();
+  await caption('已校正：放大 20%、睜開 0%');
   const {right} = await saved();
-  assert.ok(Math.abs(right.size-1.25)<.001 && right.open===1 && right.count>=12);
-  assert.ok(Math.abs(right.baseline-.30)<.001);
+  assert.equal(right.version,3);
+  assert.ok(Math.abs(right.size-1.2)<.001 && Math.abs(right.open-1)<.001 && right.count>=12);
+  assert.ok(Math.abs(right.baseline-.24)<.001);
   for (const height of [660,874]) {
     await page.setViewportSize({width:402,height});
     await checkBeautyMode(page,true);
     assert.ok(await retry.isVisible());
     assert.ok(await page.locator('#drawer').evaluate(el => el.scrollHeight<=el.clientHeight));
   }
-  await done.waitFor({state:'hidden',timeout:3000});
   await slide(page,50);
-  await setEffect(page,'眼睛',30);
+  await caption('已校正：放大 10%、睜開 0%');
+  await setEffect(page,'大眼',30);
   await page.tap('#beauty-scope');
   await page.tap('#beauty-scope');
   await slide(page,60);
   await finishBeauty(page);
   await page.tap('#copy-diagnostics');
   const half = await page.evaluate(() => log.clipboard);
-  assert.match(half,/補齊強度: 50/);
+  assert.match(half,/大小眼強度: 50/);
   assert.match(half,/左眼倍率: 1\.075/);
-  assert.match(half,/右眼倍率: 1\.294/); // 1.125 × 1.15
+  assert.match(half,/右眼倍率: 1\.265/); // 1.10 × 1.15
   await page.reload();
   await camera(page);
   await page.tap('#copy-diagnostics');
   const text = await page.evaluate(() => log.clipboard);
   assert.match(text,/校正狀態: 已校正/);
-  assert.match(text,/固定 size: 1\.250/);
+  assert.match(text,/固定 size: 1\.200/);
   assert.match(text,/固定 open: 1\.000/);
-  assert.match(text,/基準睜開比: 0\.300/);
+  assert.match(text,/基準睜開比: 0\.240/);
   assert.ok(text.includes('校正樣本數: '+right.count));
   assert.ok(await measuring.isHidden());
   await openBeauty(page);
-  await choice(page,'單眼補齊').tap();
-  await page.evaluate(() => window.widths=[100,80]);
+  await choice(page,'大小眼').tap();
+  await caption('已校正：放大 10%、睜開 0%');
+  await page.evaluate(() => window.widths=[100,90]);
   await choice(page,'補右眼').tap();
   await measuring.waitFor();
   await finishBeauty(page);
   await done.waitFor();
   const both = await saved();
   assert.deepEqual(both.right,right);
-  assert.ok(Math.abs(both.left.size-1.25)<.001);
+  assert.equal(both.left.version,3);
+  assert.ok(Math.abs(both.left.size-100/90)<.001);
   await page.tap('#settings');
+  await caption('已校正：放大 6%、睜開 0%');
   await choice(page,'補左眼').tap();
+  await caption('已校正：放大 10%、睜開 0%');
   await page.evaluate(() => window.widths=[90,100]);
   await retry.tap();
   await measuring.waitFor();
-  await done.waitFor();
+  await caption('已校正：放大 6%、睜開 0%');
   const updated = await saved();
   assert.ok(Math.abs(updated.right.size-100/90)<.001);
-  assert.ok(Math.abs(updated.right.baseline-24/90)<.001);
+  assert.ok(Math.abs(updated.right.baseline-.24)<.001);
   assert.deepEqual(updated.left,both.left);
+  await page.evaluate(() => window.widths=[100,100]);
+  await retry.tap();
+  await measuring.waitFor();
+  await caption('這一眼沒有比較小，沒有調整');
   await page.evaluate(() => window.widths=null);
   await retry.tap();
   await measuring.waitFor();
@@ -859,7 +876,7 @@ async function beautySliders() {
   assert.equal(initial.smooth,20);
   await tab(page,'美顏').tap();
   await slide(page,80);
-  await setEffect(page,'眼睛',30);
+  await setEffect(page,'大眼',30);
   assert.equal(await page.textContent('#beauty-scope'),'兩眼');
   await choice(page,'兩眼').tap();
   assert.equal(await page.textContent('#beauty-scope'),'左眼');
@@ -870,12 +887,12 @@ async function beautySliders() {
   assert.deepEqual([split.eyeLeft,split.eyeRight],[30,60]);
   await checkBeautyMode(page,true);
   await slide(page,0);
-  assert.ok(await dot('眼睛'));
+  assert.ok(await dot('大眼'));
   await choice(page,'右眼').tap();
   await slide(page,10);
   const linked = await stored();
   assert.deepEqual([linked.eyeLeft,linked.eyeRight],[10,10]);
-  await choice(page,'單眼補齊').tap();
+  await choice(page,'大小眼').tap();
   await page.tap('#beauty-scope');
   await slide(page,50);
   await page.getByRole('button',{name:'取消',exact:true}).tap();
@@ -947,11 +964,11 @@ async function beautySettings() {
   await openBeauty(page);
   await choice(page,'尖下巴').tap();
   assert.equal(await sliderValue(page),'60');
-  const effects = ['美膚','眼睛','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴'];
+  const effects = ['美膚','大眼','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴'];
   for (const [side,values] of [['補左眼',[40,20,50,50,60,60,30]], ['補右眼',[70,40,100,100,100,100,60]]]) {
     for (const [i,effect] of effects.entries()) await setEffect(page,effect,values[i]);
     assert.equal((await beautyValues(page)).brow,values[2]);
-    await choice(page,'單眼補齊').tap();
+    await choice(page,'大小眼').tap();
     if (await page.textContent('#beauty-scope')!==side) await page.tap('#beauty-scope');
     await slide(page,100);
     await finishBeauty(page);
@@ -959,7 +976,7 @@ async function beautySettings() {
     const text = await page.evaluate(() => log.clipboard);
     // The shared diagnostic field keeps its original name.
     effects.forEach((effect,i) => assert.match(text, new RegExp('^' + (effect === '尖下巴' ? '下巴' : effect) + ': ' + values[i] + '$','m')));
-    assert.ok(text.includes('單眼補齊: ' + side));
+    assert.ok(text.includes('大小眼: ' + side));
     await page.reload();
     await camera(page);
     await page.locator('#beauty-view').waitFor();
@@ -988,7 +1005,7 @@ async function beautySettings() {
   assert.ok(await page.evaluate(() => document.querySelector('#preview').srcObject === log.stream &&
     log.stream.getTracks().every(t => t.readyState === 'live')));
   await page.context().close();
-  console.log('通過：七項強度、單眼補齊、設定還原、原圖對照、診斷與關閉釋放');
+  console.log('通過：七項強度、大小眼、設定還原、原圖對照、診斷與關閉釋放');
 }
 async function beautyInterruptions() {
   const assets = [], page = await openPage('beauty', assets);

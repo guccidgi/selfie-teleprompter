@@ -52,22 +52,48 @@ function measure(points, { corners, lids }, w=1, h=1) {
   const [a,b] = corners.map(i => points[i]);
   const [top,bottom] = lids.map(i => points[i]);
   const width = Math.hypot(b.x*w-a.x*w, b.y*h-a.y*h);
-  const height = Math.hypot(top.x*w-bottom.x*w, top.y*h-bottom.y*h);
   return {
     x: (a.x+b.x)*w / 2, y: (top.y+bottom.y)*h / 2,
-    width, ratio: width ? height / width : 0, radius: width,
+    width, radius: width,
   };
 }
 
-const minTargetOpen = .02;
-function sampleEyes(eyes, side) {
-  const target = eyes[side], other = eyes[side === 'left' ? 'right' : 'left'];
+const minTargetOpen = .02, minHalfRatio = .70;
+const calibrationVersion = 3, maxSize = 1.2, maxOpen = 1.5;
+
+// FaceLandmarker z uses the same scale as x. Keep these lengths separate
+// from the projected pixel coordinates used to position the warp.
+function measure3D({raw,width,height}, side) {
+  function length([a,b]) {
+    const p = raw[a], q = raw[b];
+    return Math.hypot(q.x*width-p.x*width, q.y*height-p.y*height,
+      ((q.z ?? 0)-(p.z ?? 0))*width);
+  }
+  const span = length(EYES[side].corners), gap = length(EYES[side].lids);
+  return {width:span, height:gap, ratio:span ? gap/span : 0};
+}
+
+// Project the bridge onto the cheek-to-cheek axis in source pixels so a
+// head tilt or a vertical offset of the bridge doesn't change the split.
+function halfWidths({raw, width, height}) {
+  const point = i => ({x:raw[i].x*width,y:raw[i].y*height});
+  const right = point(234), bridge = point(168), left = point(454);
+  const {x,y} = axis(right,left);
+  const along = (a,b) => (b.x-a.x)*x + (b.y-a.y)*y;
+  return {right:along(right,bridge),left:along(bridge,left)};
+}
+function sampleEyes(frame, side, target) {
+  const other = measure3D(frame,side === 'left' ? 'right' : 'left');
+  const half = halfWidths(frame);
+  const halfRatio = Math.min(half.left,half.right) / Math.max(half.left,half.right);
   const widthRatio = target.width / other.width;
+  const heightRatio = target.height / other.height;
   let reason = '';
-  if (!Number.isFinite(other.ratio) || other.ratio <= .09) reason = '基準眼閉合';
+  if (!(halfRatio >= minHalfRatio)) reason = '臉太側';
+  else if (!Number.isFinite(other.ratio) || other.ratio <= .09) reason = '基準眼閉合';
   else if (!(target.width > 0) || !Number.isFinite(target.ratio) || target.ratio <= minTargetOpen) reason = '被補眼量不到';
   else if (widthRatio < .5 || widthRatio > 2) reason = '寬度比超出範圍';
-  return { widthRatio, targetOpen:target.ratio, referenceOpen:other.ratio, reason };
+  return { widthRatio, heightRatio, halfRatio, targetOpen:target.ratio, referenceOpen:other.ratio, reason };
 }
 
 function median(values) {
@@ -75,7 +101,25 @@ function median(values) {
   const mid = Math.floor(values.length/2);
   return values.length%2 ? values[mid] : (values[mid-1]+values[mid])/2;
 }
-const medianScale = values => Math.min(1.4, Math.max(1,median(values)));
+
+function calibrateEyes(samples) {
+  // Size changes both axes. Reserve height for it first, then allow only
+  // the remaining gain for opening. Never shrink an already larger eye.
+  const widthGain = median(samples.map(s => 1/s.widthRatio));
+  const heightLimit = 1.03 * median(samples.map(s => 1/s.heightRatio));
+  const size = Math.max(1,Math.min(maxSize,widthGain,heightLimit));
+  const openGain = median(samples.map(s => s.referenceOpen/s.targetOpen));
+  const open = Math.max(1,Math.min(maxOpen,openGain,heightLimit/size));
+  return {version:calibrationVersion,count:samples.length,size,open,
+    baseline:median(samples.map(s => s.targetOpen))};
+}
+
+export function validEyeMatch(value) {
+  return value?.version === calibrationVersion && Number.isInteger(value.count) && value.count > 0 &&
+    Number.isFinite(value.baseline) && value.baseline > minTargetOpen &&
+    Number.isFinite(value.size) && value.size >= 1 && value.size <= maxSize &&
+    Number.isFinite(value.open) && value.open >= 1 && value.open <= maxOpen;
+}
 
 // Keep calibration independent of face visibility and the transient blink ramp.
 function createEyeMatch({load, save}) {
@@ -86,7 +130,7 @@ function createEyeMatch({load, save}) {
     appliedOpen = undefined;
     if (side) save?.(side,null);
   }
-  function update(side, eyes, now, fresh) {
+  function update(side, frame, now, fresh) {
     if (!side) {
       if (state) reset();
       return;
@@ -95,35 +139,30 @@ function createEyeMatch({load, save}) {
       reset();
       const saved = load?.(side);
       start = now;
-      // Older records lack the target eye's natural opening. Measure it once.
-      state = Number.isFinite(saved?.baseline) && saved.baseline > minTargetOpen ?
+      state = validEyeMatch(saved) ?
         { side, ...saved, state:'locked' } :
         { side, size:1, open:1, count:0, state:'measuring' };
     }
+    const target = frame && measure3D(frame,side);
     if (state.state === 'measuring') {
       const elapsed = now-start;
-      if (fresh && eyes && elapsed <= 6000) {
-        const sample = sampleEyes(eyes,side);
+      if (fresh && target && elapsed <= 6000) {
+        const sample = sampleEyes(frame,side,target);
         state.lastSample = sample;
         if (!sample.reason) state.count = samples.push(sample);
       }
       if (elapsed >= 6000 || (elapsed >= 1500 && state.count >= 12)) {
         if (!state.count) state.state = 'empty';
         else {
-          const fixed = {
-            count:state.count,
-            size:medianScale(samples.map(s => 1/s.widthRatio)),
-            open:medianScale(samples.map(s => s.referenceOpen/s.targetOpen)),
-            baseline:median(samples.map(s => s.targetOpen)),
-          };
+          const fixed = calibrateEyes(samples);
           state = { ...state, ...fixed, state:'locked', finished:now };
           save?.(side,fixed);
         }
         samples = [];
       }
     }
-    if (!eyes || state.state !== 'locked') return;
-    const goal = eyes[side].ratio < state.baseline * .45 ? 1 : state.open;
+    if (!target || state.state !== 'locked') return;
+    const goal = target.ratio < state.baseline * .45 ? 1 : state.open;
     appliedOpen ??= goal;
     appliedOpen = Math.max(appliedOpen-.1, Math.min(appliedOpen+.1,goal));
     return { size:state.size, open:appliedOpen };
@@ -154,8 +193,8 @@ export function inverseEye(p, eye, { size, open }) {
   const dx = p.x-eye.x, dy = p.y-eye.y;
   const distance = Math.hypot(dx,dy);
   if (distance >= eye.radius) return p;
-  const t = Math.max(0, (distance / eye.radius - .7) / .3);
-  const weight = 1 - t*t*(3-2*t);
+  const t = Math.min(1, (1 - distance / eye.radius) / .7);
+  const weight = t*t*t*(10 + t*(6*t - 15));
   return {
     x: p.x + dx * (1/size - 1) * weight,
     y: p.y + dy * (1/(size*open) - 1) * weight,
@@ -198,16 +237,25 @@ function browGeometry(points) {
   return { bands, right:strip(EYES.right.brow,0), left:strip(EYES.left.brow,40) };
 }
 
+// Shared by the warp and the panel, including the combined 1.4x cap.
+export function eyeScales(options, name, fixed) {
+  const {split,eye=0,matchStrength=100} = options;
+  const size = 1 + .25 * (split ? options[name].size : eye) / 100;
+  const amount = matchStrength/100;
+  return {
+    size:fixed ? Math.min(1.4,(1+(fixed.size-1)*amount)*size) : size,
+    open:fixed ? 1+(fixed.open-1)*amount : 1 + .30 * (split ? options[name].open : 0) / 100,
+  };
+}
+
 export function createTracker(store = {}) {
   const matchEyes = createEyeMatch(store);
   let points, filtered, eyes, brows, lastWidth, lastHeight, motion = {};
   // Compare coordinates, not array identity. A detector may recycle its buffers.
   const xy = new Float64Array(478*2);
   function track(raw, width, height, options, now = performance.now(), fresh = true) {
-    const { smooth, eye, split, match, side, cheek, folds, forehead, chin } = options;
-    // The spike's on/off control still requests full compensation.
-    const amount = match ? (options.matchStrength ?? 100)/100 : 0;
-    const target = amount ? side : undefined;
+    const { smooth, match, side, cheek, folds, forehead, chin } = options;
+    const target = match && options.matchStrength !== 0 ? side : undefined;
     if (!raw?.length || options.compare) {
       points = filtered = eyes = brows = null;
       motion = {};
@@ -226,17 +274,14 @@ export function createTracker(store = {}) {
       points = extendForehead(filtered);
       brows = null;
     }
-    const scale = matchEyes.update(target,eyes,now,fresh);
+    // Depth may change even with identical projected coordinates.
+    const scale = matchEyes.update(target,target && {raw,width,height},now,fresh);
     function params(name) {
-      const control = options[name];
-      const size = 1 + .25 * (split ? control.size : eye) / 100;
-      const fixed = name === target && scale;
       if (!motion[name] || fresh) motion[name] = smoothEye(motion[name],eyes[name]);
       const {x,y,radius} = motion[name];
       return {
         ...measure(points,EYES[name]), x:x.filtered, y:y.filtered, radius:radius.filtered,
-        size:fixed ? Math.min(1.4,(1+(fixed.size-1)*amount)*size) : size,
-        open:fixed ? 1+(fixed.open-1)*amount : 1 + .30 * (split ? control.open : 0) / 100,
+        ...eyeScales(options,name,name === target && scale),
       };
     }
     if (options.brow) brows ??= browGeometry(points);
