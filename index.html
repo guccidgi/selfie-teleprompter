@@ -2,6 +2,7 @@
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="x-dns-prefetch-control" content="off">
 <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob:; media-src 'self' blob:; img-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
@@ -51,8 +52,21 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
   padding: calc(var(--top) + 24px) 20px calc(var(--bottom) + 20px); gap: 20px;
 }
 .brand { width: 44px; border-radius: 13px }
-#home .content { overflow-y: auto }
+#home { overflow-y: auto }
+#home .content { height: auto; min-height: 100% }
 #home .content > * { flex-shrink: 0 }
+#brand-intro {
+  max-width: 620px; margin: auto; padding: 10px 20px calc(var(--bottom) + 16px);
+  color: var(--muted); font-size: 12px; line-height: 1.9;
+}
+#brand-intro h2 {
+  border-top: 1px solid #2d343b; padding-top: 16px; margin-bottom: 6px;
+  color: var(--mint); font-size: 16px;
+}
+#brand-intro a {
+  display: flex; justify-content: flex-start; padding: 0; background: transparent;
+  font-size: 14px; color: #d3dadd; text-decoration: underline; text-underline-offset: 4px;
+}
 #copy-log { margin-left: auto; font-size: 14px; background: #172a28; color: var(--mint) }
 #pending { font-size: 16px; margin-bottom: 8px }
 #library { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none }
@@ -226,7 +240,7 @@ dialog button { flex: 1 }
   #home[hidden] ~ #rotate { display: flex; align-items: center; justify-content: center; font-size: 21px; z-index: 5 }
 }
 @media (max-width: 360px) {
-  #home .content { padding-inline: 12px }
+  #home .content, #brand-intro { padding-inline: 12px }
   .brand { display: none }
   .tools button { font-size: 14px; gap: 4px }
   #drawer { padding: 10px; font-size: 14px }
@@ -283,6 +297,13 @@ dialog button { flex: 1 }
       <svg viewBox="0 0 24 24"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/></svg>前往拍攝
     </button>
   </div>
+  <footer id="brand-intro">
+    <h2>AI 一人事業 OS</h2>
+    <p>忙著服務客戶，YouTube 長片還是每天上架。</p>
+    <p>選題、查資料、寫稿、審稿，交給 AI Agent 跑完，你只做判斷。</p>
+    <p>這個提詞機，是其中「開拍」那一步。</p>
+    <a href="https://www.guccidgi.com/join-ai-skool-prompter" target="_blank" rel="noopener noreferrer">完整做法在《AI 效率革命聯盟》→</a>
+  </footer>
 </main>
 <template id="card">
   <div class="card">

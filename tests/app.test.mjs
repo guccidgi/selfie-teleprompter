@@ -464,10 +464,45 @@ async function setEffect(page, effect, level) {
   await choice(page, level).tap();
   assert.equal(await choice(page, level).getAttribute('aria-pressed'), 'true');
 }
+
+async function homeIntro(page) {
+  const { height } = page.viewportSize();
+  const intro = page.locator('#home #brand-intro');
+  assert.deepEqual(await intro.locator('> *').allTextContents(), [
+    'AI 一人事業 OS',
+    '忙著服務客戶，YouTube 長片還是每天上架。',
+    '選題、查資料、寫稿、審稿，交給 AI Agent 跑完，你只做判斷。',
+    '這個提詞機，是其中「開拍」那一步。',
+    '完整做法在《AI 效率革命聯盟》→',
+  ]);
+  const link = intro.locator('a');
+  assert.equal(await link.getAttribute('href'), 'https://www.guccidgi.com/join-ai-skool-prompter');
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(await link.getAttribute('ping'), null);
+  assert.equal(await page.locator('link[rel~=preconnect], link[rel~=prefetch], link[rel~=dns-prefetch]').count(), 0);
+  const go = await page.locator('#go').boundingBox();
+  assert.equal(await page.locator('#home').evaluate(el => el.scrollTop), 0);
+  assert.ok(go.y >= 0 && go.y + go.height <= height, '前往拍攝必須完整留在首屏');
+  assert.ok((await intro.boundingBox()).y >= go.y + go.height);
+  await page.mouse.move(go.x + go.width/2, go.y + go.height/2);
+  await page.mouse.wheel(0,height);
+  await page.waitForFunction(() => document.querySelector('#brand-intro').getBoundingClientRect().bottom <= innerHeight + 1);
+  await layoutCheck(page, '#go, #brand-intro > *');
+  assert.ok(await intro.locator('p').evaluateAll(lines => lines.every(p =>
+    p.clientHeight <= Math.ceil(parseFloat(getComputedStyle(p).lineHeight)) && p.scrollWidth <= p.clientWidth)));
+  const row = await link.boundingBox();
+  assert.ok(row.height >= 44 && row.width === go.width);
+  assert.deepEqual(external, [], '首頁不應預先連線到 guccidgi.com 或其他外站');
+  console.log('通過：首頁介紹、連結、首屏按鈕與捲動',height);
+}
+
 async function rawPathTests(mode, height) {
   const assets = [], page = await openPage(mode, assets);
   await page.setViewportSize({ width: 402, height });
+  if (mode === 'raw') await homeIntro(page);
   await camera(page);
+  assert.ok(await page.isHidden('#brand-intro'));
   assert.equal(await page.getByRole('button', { name: '美顏', exact: true }).count(), 0);
   await openBeauty(page);
   await layoutCheck(page, beautyLayout);
@@ -495,6 +530,7 @@ async function rawPathTests(mode, height) {
   await page.waitForFunction(() => document.querySelector('#elapsed').textContent === '00:01');
   await page.tap('#rec');
   await page.locator('#result').waitFor();
+  assert.ok(await page.isHidden('#brand-intro'));
   assert.ok(await page.evaluate(() => log.blob.size > 0 && !log.capture));
   if (mode === 'missing') {
     const requests = assets.length;
