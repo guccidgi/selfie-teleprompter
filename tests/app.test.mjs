@@ -64,7 +64,11 @@ async function openPage(mode = 'share') {
       },
     } });
     navigator.canShare = data => mode === 'share' && data.files?.[0] instanceof File;
-    navigator.share = async data => { log.shared = data.files[0].size; };
+    navigator.share = async data => {
+      if (log.cancelShare) throw new DOMException('Cancelled', 'AbortError');
+      log.shared = data.files[0].size;
+      log.sharedName = data.files[0].name;
+    };
     const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
     URL.createObjectURL = blob => { log.blob = blob; return create(blob); };
     URL.revokeObjectURL = url => { log.revoked.push(url); revoke(url); };
@@ -82,7 +86,11 @@ async function openPage(mode = 'share') {
         return super.stop();
       }
     };
-    if (mode === 'paste') Object.defineProperty(navigator, 'clipboard', { value: {
+    if (mode === 'paste' || mode === 'queue') Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text) {
+        if (log.denyCopy) throw new DOMException('Denied', 'NotAllowedError');
+        log.clipboard = text;
+      },
       async readText() {
         if (log.clipboard === undefined) throw new DOMException('Denied', 'NotAllowedError');
         return log.clipboard;
@@ -146,11 +154,13 @@ async function recording(page, seconds) {
   await page.tap('#rec');
   for (let n = seconds; n; n--) {
     await page.locator('#countdown').filter({ hasText: new RegExp('^' + n + '$') }).waitFor();
+    assert.ok(await page.isDisabled('#next'));
     assert.equal(await page.evaluate(() => !!log.slice), false);
     assert.equal(await offset(page), initial);
   }
   await page.waitForFunction(() => log.recorder?.state === 'recording');
   assert.ok(await page.isDisabled('#to-script'));
+  assert.ok(await page.isDisabled('#next'));
   assert.ok(await page.isHidden('#countdown'));
   assert.deepEqual(await page.evaluate(() => [log.slice, log.raw]), [1000, true]);
   const mimeType = await page.evaluate(types => types.find(t => MediaRecorder.isTypeSupported(t)), types);
@@ -177,13 +187,21 @@ async function result(page, share) {
   assert.match(info.type, /^video\/(mp4|webm)/);
   const link = page.locator('a#save-download[download]');
   const name = await link.getAttribute('download');
-  assert.match(name, /^selfie-\d{8}-\d{6}\.(mp4|webm)$/);
+  assert.match(name, share ? /^測試A-\d{8}-\d{4}\.(mp4|webm)$/ : /^teleprompter-\d{8}-\d{4}\.(mp4|webm)$/);
   assert.ok(name.endsWith(info.type.startsWith('video/mp4') ? '.mp4' : '.webm'));
   assert.equal(await link.getAttribute('href'), await page.locator('#playback').getAttribute('src'));
   assert.equal(await page.isVisible('#save-share'), share);
+  assert.ok(await page.isHidden('#shoot-next'));
   if (share) {
+    await page.evaluate(() => { log.cancelShare = true; });
+    await page.tap('#save-share');
+    assert.ok(await page.isHidden('#shoot-next'));
+    assert.equal(await page.textContent('#pending'), '待錄 1 篇');
+    await page.evaluate(() => { log.cancelShare = false; });
     await page.tap('#save-share');
     assert.equal(await page.evaluate(() => log.shared), info.size);
+    assert.equal(await page.evaluate(() => log.sharedName), name);
+    assert.ok(await page.isVisible('#shoot-next'));
   }
   const url = await link.getAttribute('href');
   await page.tap('#retake');
@@ -198,15 +216,201 @@ async function result(page, share) {
   assert.ok(await page.evaluate(url => log.revoked.includes(url), url));
   await page.tap('#to-script');
   await page.locator('#script').waitFor();
+  assert.equal(await page.textContent('#pending'), share ? '待錄 0 篇' : '待錄 1 篇');
   assert.ok(await page.evaluate(() => log.stream.getTracks().every(t => t.readyState === 'ended') && log.releases === log.locks.length));
   await page.context().close();
 }
 
 const items = '#library button.script-item';
 const current = items + '[aria-current="true"]';
+const libraryData = page => page.evaluate(() => JSON.parse(localStorage.getItem('tp.scripts')));
+const cardTitles = page => page.locator(items + ' span').allTextContents();
+const toggle = (page, name) => page.locator('.card').filter({ has: page.getByText(name, { exact: true }) }).locator('.mark');
+
+async function queueTests() {
+  const page = await openPage('queue');
+  const old = ['A', 'B', 'C'].map(id => ({ id, title: id, text: '  ' + id.repeat(88) + '\n〇 ', updated: 123 }));
+  await page.evaluate(data => localStorage.setItem('tp.scripts', JSON.stringify(data)), old);
+  await page.reload();
+  assert.equal(await page.getByText('待錄 3 篇', { exact: true }).count(), 1);
+  await editor(page, 3, 'A', old[0].text);
+  assert.deepEqual((await libraryData(page)).map(({ id, title, text, updated }) => ({ id, title, text, updated })), old);
+  await toggle(page, 'B').tap();
+  await page.reload();
+  assert.deepEqual(await cardTitles(page), ['A', 'C', 'B']);
+  assert.equal(await page.textContent('#pending'), '待錄 2 篇');
+  assert.match(await toggle(page, 'B').textContent(), /✓.*已錄/);
+  assert.ok(await page.locator(items).last().evaluate(el => +getComputedStyle(el).opacity < 1));
+  await camera(page);
+  assert.match(await page.textContent('#progress'), /待錄 2 篇中的第 1 篇.*A/);
+  await dragUp(page, 70);
+  assert.ok(await offset(page) > 0);
+  await page.tap('#next');
+  assert.match(await page.textContent('#progress'), /第 2 篇.*C/);
+  assert.equal(await page.textContent('#copy'), old[2].text.replace('\n', ''));
+  assert.equal(await offset(page), 0);
+  assert.equal(await page.evaluate(() => log.requests.length), 1);
+  await recording(page, 1);
+  await page.waitForFunction(() => document.querySelector('#elapsed').textContent === '00:01');
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  assert.ok(await page.isHidden('#shoot-next'));
+  for (let n = 0; n < 2; n++) {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.tap('#save-download')]);
+    assert.match(download.suggestedFilename(), /^C-\d{8}-\d{4}\.(mp4|webm)$/);
+  }
+  assert.equal(await page.textContent('#pending'), '待錄 1 篇');
+  assert.deepEqual(await cardTitles(page), ['A', 'B', 'C']);
+  const saved = (await libraryData(page)).find(item => item.id === 'C');
+  assert.equal(saved.recordCount, 1);
+  assert.ok(saved.lastRecordedAt > 0);
+  await page.getByRole('button', { name: '拍下一篇' }).tap();
+  await page.locator('#rec:enabled').waitFor();
+  assert.match(await page.textContent('#progress'), /第 1 篇.*A/);
+  assert.equal(await offset(page), 0);
+  await page.tap('#to-script');
+  await page.reload();
+  await page.getByRole('button', { name: '複製拍攝進度' }).tap();
+  const report = await page.evaluate(() => log.clipboard);
+  assert.match(report, /A.*未錄.*—/);
+  assert.match(report, /B.*已錄.*—/);
+  assert.match(report, /C.*已錄.*\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  assert.ok(!report.includes('〇'));
+  await page.evaluate(() => { log.denyCopy = true; });
+  await page.tap('#copy-log');
+  assert.equal(await page.inputValue('dialog[open] textarea[readonly]'), report);
+  await page.locator('dialog[open] button').tap();
+  await toggle(page, 'C').tap();
+  assert.equal(await page.textContent('#pending'), '待錄 2 篇');
+  assert.equal((await libraryData(page)).find(item => item.id === 'C').recordCount, 1);
+  await toggle(page, 'C').tap();
+  await camera(page);
+  await page.tap('#rec');
+  await page.waitForFunction(() => log.recorder?.state === 'recording');
+  await page.waitForTimeout(600);
+  await page.tap('#rec');
+  await Promise.all([page.waitForEvent('download'), page.tap('#save-download')]);
+  assert.match(await page.textContent('#shoot-next'), /都拍完了/);
+  await page.tap('#shoot-next');
+  await page.locator('#home').waitFor();
+  assert.match(await page.textContent('#notice'), /都拍完了/);
+  assert.equal(await page.textContent('#pending'), '待錄 0 篇');
+  await camera(page);
+  assert.ok(await page.isDisabled('#next'));
+  assert.match(await page.textContent('#progress'), /都拍完了.*A/);
+  await page.tap('#to-script');
+  await page.context().close();
+  console.log('通過：舊清單、手動標記、跳篇、下載去重、接拍、全部完成與複製紀錄');
+}
 const upload = (name, text) => ({
   name, mimeType: name.endsWith('.txt') ? 'text/plain' : 'text/markdown', buffer: Buffer.from(text),
 });
+async function layoutCheck(page, selectors) {
+  await targets(page);
+  const issues = await page.evaluate(selectors => {
+    const problems = [], boxes = [];
+    for (const el of document.querySelectorAll(selectors)) {
+      if (!el.getClientRects().length) continue;
+      const rect = el.getBoundingClientRect(), name = el.id || el.className || el.tagName;
+      if (rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight)
+        problems.push(name + ' 超出畫面');
+      if (!el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)))
+        problems.push(name + ' 被遮住');
+      for (const other of boxes) {
+        const b = other.rect;
+        if (rect.left < b.right && rect.right > b.left && rect.top < b.bottom && rect.bottom > b.top)
+          problems.push(name + ' 與 ' + other.name + ' 重疊');
+      }
+      boxes.push({ rect, name });
+    }
+    return problems;
+  }, selectors);
+  assert.deepEqual(issues, [], page.viewportSize().height + 'px ' + issues.join('、'));
+}
+const cameraLayout = '#prompter, #progress, #camera button, #countdown, #hint, #elapsed, #dim';
+async function mobileTests(height) {
+  const page = await openPage('queue');
+  await page.setViewportSize({ width: 402, height });
+  const cue = '【◇ **〇**！】';
+  const text = ['〇。', cue, '◇'.repeat(29) + '。', '〇【◇】', '〇'.repeat(44)].join('\n');
+  await page.locator('#import-file').setInputFiles(upload('A.md', text));
+  await page.locator('#notice').filter({ hasText: /已匯入/ }).waitFor();
+  assert.equal(await page.inputValue('#script'), text);
+  const title = 'A<>:"/\\|?*' + '◇'.repeat(45);
+  await page.fill('#title', title);
+  assert.match(await page.textContent('#count'), /80 字.*20 秒/);
+  assert.match(await page.textContent(current), /80 字/);
+  await layoutCheck(page, '#home button, #pending, #title, #script, #local, #cue-help');
+  await page.evaluate(() => { log.denyCopy = true; });
+  await page.tap('#copy-log');
+  await layoutCheck(page, 'dialog[open] textarea, dialog[open] button');
+  await page.locator('dialog[open] button').tap();
+  await camera(page);
+  assert.equal(await page.locator('#copy .cue').count(), 1);
+  assert.equal(await page.textContent('#copy .cue'), cue);
+  assert.ok(await page.locator('.cue').evaluate(el => {
+    const tag = getComputedStyle(el), body = getComputedStyle(el.previousElementSibling);
+    return parseFloat(tag.fontSize) < parseFloat(body.fontSize) && tag.backgroundColor !== body.backgroundColor;
+  }));
+  assert.ok(await page.locator('#progress').evaluate(el =>
+    el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+  const [top, next] = await page.locator('#copy .cue').evaluate(el => {
+    const origin = el.parentElement.getBoundingClientRect().top;
+    return [el.getBoundingClientRect().top - origin, el.nextElementSibling.getBoundingClientRect().top - origin];
+  });
+  await dragUp(page, Math.ceil(top + 6));
+  await page.tap('#back');
+  assert.equal(await offset(page), 0);
+  await dragUp(page, Math.ceil(next + 50));
+  await page.tap('#back');
+  assert.ok(Math.abs(await offset(page) - next) < 1);
+  await layoutCheck(page, cameraLayout);
+  const quickPosition = await page.locator('#quick').boundingBox();
+  for (const [name, rate] of [['200', 200], ['240', 240], ['300', 300]]) {
+    const button = page.getByRole('button', { name, exact: true });
+    await button.tap();
+    assert.equal(await speed(page), String(rate));
+    assert.equal(await page.evaluate(() => localStorage.getItem('tp.speed')), String(rate));
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#quick [aria-pressed=true]').count(), 1);
+  }
+  await page.tap('#settings');
+  await page.tap('#speed-plus');
+  assert.equal(await page.locator('#quick [aria-pressed=true]').count(), 0);
+  assert.doesNotMatch(await page.textContent('#drawer'), /常用速度/);
+  await layoutCheck(page, cameraLayout);
+  await page.tap('#rec');
+  await page.locator('#countdown').waitFor();
+  await layoutCheck(page, cameraLayout);
+  await page.waitForFunction(() => log.recorder?.state === 'recording');
+  await layoutCheck(page, cameraLayout);
+  assert.deepEqual(await page.locator('#quick').boundingBox(), quickPosition);
+  const jump = await page.locator('#speed-200').evaluate(button => {
+    const y = () => document.querySelector('#copy').getBoundingClientRect().top;
+    const before = y();
+    button.click();
+    return Math.abs(y() - before);
+  });
+  assert.ok(jump < 0.01, '切換速度當下位置跳動');
+  assert.equal(await speed(page), '200');
+  await measure(page, 200, 80);
+  await page.tap('#settings');
+  await page.tap('#speed-240');
+  await page.tap('#prompter');
+  assert.deepEqual(await page.locator('#quick').boundingBox(), quickPosition);
+  await layoutCheck(page, cameraLayout);
+  await page.tap('#rec');
+  await Promise.all([page.waitForEvent('download'), page.tap('#save-download')]);
+  const name = await page.getAttribute('#save-download', 'download');
+  assert.match(name, /^A◇{39}-\d{8}-\d{4}\.(mp4|webm)$/);
+  assert.ok(await page.isVisible('#shoot-next'));
+  await layoutCheck(page, '#actions > *, #playback, #result header');
+  await page.tap('#shoot-next');
+  await page.locator('#rec:enabled').waitFor();
+  assert.equal(await offset(page), 0);
+  await page.context().close();
+  console.log('通過：402×' + height + ' 版面、導演提示、字數、退句、快速調速與稿名清理');
+}
 async function editor(page, count, title, text) {
   assert.equal(await page.locator(items).count(), count);
   assert.equal(await page.locator(current).count(), 1);
@@ -358,10 +562,13 @@ try {
   await once(server, 'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  await queueTests();
+  for (const height of [660, 874]) await mobileTests(height);
   await libraryTests();
   const page = await openPage();
   const script = Array.from({ length: 32 }, (_, i) => '〇 '.repeat(6) + '。？！?!'[i % 5]).join('\n');
   await targets(page);
+  await page.fill('#title', '測試/A');
   await page.fill('#script', script);
   await page.reload();
   assert.equal(await page.inputValue('#script'), script);
@@ -400,7 +607,7 @@ try {
   assert.equal(await background(page), 'rgba(0, 0, 0, 0.5)');
   await page.tap('#settings');
   await targets(page);
-  await page.tap('#speed-240');
+  await page.getByRole('button', { name: '240', exact: true }).tap();
   await page.tap('#speed-plus');
   assert.equal(await speed(page), '250');
   await page.tap('#speed-minus');
@@ -421,7 +628,7 @@ try {
   assert.deepEqual(await dim.evaluate(el => [el.min, el.max, el.value]), ['30', '80', '50']);
   await dim.fill('65');
   assert.equal(await background(page), 'rgba(0, 0, 0, 0.65)');
-  await page.tap('#speed-300');
+  await page.getByRole('button', { name: '300', exact: true }).tap();
   await page.reload();
   await camera(page);
   await page.tap('#settings');
@@ -437,9 +644,9 @@ try {
   assert.ok(Math.abs(await offset(page) - 60) < 1);
   await recording(page, 3);
   await measure(page, 300, 32 * 7);
-  await page.tap('#settings');
-  await page.tap('#speed-240');
+  await page.getByRole('button', { name: '240', exact: true }).tap();
   await measure(page, 240, 32 * 7);
+  await page.tap('#settings');
   await page.tap('#prompter');
   const paused = await offset(page);
   await dragUp(page, 20);
