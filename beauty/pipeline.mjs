@@ -10,6 +10,7 @@ function needsFace(s) {
 
 export function createPipeline({ video, canvas, overlay, settings, diagnostics:d, onReady, onFrame, onInference, onError }) {
   let stream, renderer, model, videoId, frameId, watchdog, stopped = false, lost = false;
+  let borrowed = false, loading;
   const track = createTracker();
   let lastFrame, lastTime = -1, lastDetection = -Infinity, busy = false, failed = false, latest;
   let graceUntil = 0, generation = 0, overlayPoints;
@@ -26,7 +27,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
       d.size = model.size;
       const ms = performance.now()-start;
       d.sample(ms);
-      onInference(start, ms);
+      onInference?.(start, ms);
       // Don't count errors that already caused a delegate switch, or stale work.
       if (!needsFace(settings) || combo !== model.combo) {
         d.emptyStreak = 0;
@@ -165,23 +166,27 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     d.notify({ lost:true, error:'WebGLContextLost: ' + (event.statusMessage || '預覽畫布失去連線') });
     onError('WebGL2 已中斷，請複製診斷後重新整理。');
   }
+  function cameraEnded() { onError('相機已中斷，請重新開啟。'); }
+  function watchCamera() {
+    document.addEventListener('visibilitychange', visibilityChanged);
+    startLoop();
+  }
   function close() {
     stopped = true;
+    loading?.abort();
     cancelLoop();
     document.removeEventListener('visibilitychange', visibilityChanged);
     canvas.removeEventListener('webglcontextlost', contextLost);
-    overlay.hidden = true;
-    stream?.getTracks().forEach(t => t.stop());
-    video.srcObject = null;
+    if (overlay) overlay.hidden = true;
+    stream?.getVideoTracks()[0]?.removeEventListener('ended', cameraEnded);
+    if (!borrowed) {
+      stream?.getTracks().forEach(t => t.stop());
+      video.srcObject = null;
+    }
     model?.close();
     renderer?.close();
   }
-  async function start() {
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      throw Error('相機需要安全連線，請用 Safari 開啟 HTTPS 網址。');
-    }
-    if (!canvas.captureStream) throw Error('瀏覽器不支援畫布錄影（captureStream），請更新 Safari。');
-    if (!window.MediaRecorder) throw Error('瀏覽器不支援錄影（MediaRecorder），請更新 Safari。');
+  function initRenderer() {
     try {
       const gl = canvas.getContext('webgl2', { alpha:false, antialias:false, depth:false });
       if (!gl) throw Error('WebGL2 context unavailable');
@@ -192,6 +197,8 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
       d.error(error);
       throw Error('無法使用 WebGL2，請確認瀏覽器支援硬體加速。');
     }
+  }
+  async function openCamera() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode:'user', width:{ ideal:1920 }, height:{ ideal:1080 }, frameRate:{ ideal:30 } },
@@ -208,18 +215,35 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
         ? '請在瀏覽器設定中允許使用相機與麥克風，再試一次。'
         : '無法開啟相機或麥克風，請確認裝置可用。');
     }
+  }
+  // The prompter owns its live camera. Only the standalone test page opens one here.
+  async function start(input) {
+    borrowed = !!input;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      throw Error('相機需要安全連線，請用 Safari 開啟 HTTPS 網址。');
+    }
+    if (!canvas.captureStream) throw Error('瀏覽器不支援畫布錄影（captureStream），請更新 Safari。');
+    if (!window.MediaRecorder) throw Error('瀏覽器不支援錄影（MediaRecorder），請更新 Safari。');
+    initRenderer();
+    if (borrowed) stream = input;
+    else await openCamera();
     if (stopped || lost) return;
-    // Start camera preview immediately, even while the Wasm runtime initializes.
-    stream.getVideoTracks()[0].onended = () => onError('相機已中斷，請重新開啟。');
+    stream.getVideoTracks()[0].addEventListener('ended', cameraEnded);
     if (d.mode === 'rAF') d.notify({ fallback:'無 rVFC，使用 rAF' });
-    document.addEventListener('visibilitychange', visibilityChanged);
-    startLoop();
-    try { model = await loadInference(d.notify); }
+    if (borrowed) loading = new AbortController();
+    else watchCamera();
+    try { model = await loadInference(d.notify, loading?.signal); }
     catch (error) {
+      if (stopped) return;
       d.error(error);
       throw Error('臉部模型載入失敗，請確認模型和 WebAssembly 檔案可用，重新整理後再試。');
-    }
+    } finally { loading = null; }
     if (stopped) return model.close();
+    if (borrowed && !lost) {
+      // The raw video remains visible during loading. Validate the first draw before switching.
+      draw();
+      watchCamera();
+    }
   }
   return {
     start, close,

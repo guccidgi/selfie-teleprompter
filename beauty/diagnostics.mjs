@@ -61,6 +61,8 @@ export function createDiagnostics(video, settings = {}) {
         '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
         '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
+        '美膚':settings.smooth, '眼睛':settings.eye,
+        '單眼補齊':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
         '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,
         '生效美膚':d.effects?.smooth ?? 0, activeEffects:!!d.effects,
         '左眼倍率':(d.effects?.left.size ?? 1).toFixed(3), '右眼倍率':(d.effects?.right.size ?? 1).toFixed(3),

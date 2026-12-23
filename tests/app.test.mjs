@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { extname, resolve } from 'node:path';
 
 if (!process.env.PLAYWRIGHT_DIR) {
   console.error('請設定 PLAYWRIGHT_DIR，指向已安裝的 playwright 套件資料夾。');
@@ -18,8 +18,10 @@ const types = [
 const server = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
   const file = path === '/' ? 'index.html' : path.slice(1);
-  const mime = { 'index.html': 'text/html; charset=utf-8', 'manifest.webmanifest': 'application/manifest+json',
-    'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png' }[file];
+  const mime = /^(beauty|vendor\/mediapipe)\/[\w./-]+$/.test(file) && !file.includes('..')
+    ? { '.mjs':'text/javascript', '.js':'text/javascript', '.task':'application/octet-stream', '.wasm':'application/wasm' }[extname(file)]
+    : { 'index.html': 'text/html; charset=utf-8', 'manifest.webmanifest': 'application/manifest+json',
+      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png' }[file];
   if (mime) {
     try {
       const data = await readFile(new URL('../' + file, import.meta.url));
@@ -33,22 +35,41 @@ const server = createServer(async (req, res) => {
 
 const errors = [], external = [];
 let browser, origin;
-async function openPage(mode = 'share') {
+async function openPage(mode = 'share', assets = []) {
   const context = await browser.newContext({
     viewport: { width: 402, height: 874 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true,
   });
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.origin === origin) return route.continue();
+    if (url.origin === origin) {
+      if (/^\/(beauty|vendor)\//.test(url.pathname)) assets.push(url.pathname);
+      if (mode === 'missing' && url.pathname.startsWith('/vendor/')) return route.fulfill({ status: 404 });
+      return route.continue();
+    }
     external.push(url.href);
     return route.abort();
   });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', e => errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('console', m => {
+    if (mode === 'missing' && m.location().url.endsWith('.task') && m.text().includes('404')) return;
+    if (m.type() === 'error') errors.push(m.text());
+  });
   await page.addInitScript(mode => {
     const log = window.log = { requests: [], locks: [], releases: 0, revoked: [] };
+    log.webgl = 0;
+    const proto = HTMLCanvasElement.prototype;
+    const { getContext, captureStream } = proto;
+    proto.getContext = function(kind, ...args) {
+      if (kind.includes('webgl')) log.webgl++;
+      return getContext.call(this, kind, ...args);
+    };
+    proto.captureStream = function(rate) {
+      const capture = captureStream.call(this, rate);
+      log.capture = { rate, track:capture.getVideoTracks()[0], canvas:this };
+      return capture;
+    };
     const devices = navigator.mediaDevices;
     const get = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
@@ -86,7 +107,7 @@ async function openPage(mode = 'share') {
         return super.stop();
       }
     };
-    if (mode === 'paste' || mode === 'queue') Object.defineProperty(navigator, 'clipboard', { value: {
+    if (['paste','queue','debug'].includes(mode)) Object.defineProperty(navigator, 'clipboard', { value: {
       async writeText(text) {
         if (log.denyCopy) throw new DOMException('Denied', 'NotAllowedError');
         log.clipboard = text;
@@ -99,7 +120,7 @@ async function openPage(mode = 'share') {
     if (mode === 'insecure') Object.defineProperty(window, 'isSecureContext', { value: false });
     if (mode === 'unsupported') window.MediaRecorder = undefined;
   }, mode);
-  const response = await page.goto(origin + (mode === 'share' ? '/' : '/?countdown=1'));
+  const response = await page.goto(origin + (mode === 'share' ? '/' : '/?countdown=1') + (mode === 'debug' ? '&debug=1' : ''));
   assert.equal(response.status(), 200, '無法開啟 index.html');
   await page.locator('textarea#script').waitFor();
   assert.ok(await page.isVisible('button#go'));
@@ -149,7 +170,7 @@ async function measure(page, rate, count) {
   console.log(rate + ' 字／分，2 秒實測 ' + delta.pixels.toFixed(1) + ' px，預期 ' + expected.toFixed(1) + ' px');
 }
 
-async function recording(page, seconds) {
+async function recording(page, seconds, raw = true) {
   const initial = await offset(page);
   await page.tap('#rec');
   for (let n = seconds; n; n--) {
@@ -162,7 +183,13 @@ async function recording(page, seconds) {
   assert.ok(await page.isDisabled('#to-script'));
   assert.ok(await page.isDisabled('#next'));
   assert.ok(await page.isHidden('#countdown'));
-  assert.deepEqual(await page.evaluate(() => [log.slice, log.raw]), [1000, true]);
+  assert.deepEqual(await page.evaluate(() => [log.slice, log.raw]), [1000, raw]);
+  assert.ok(await page.evaluate(() => {
+    const [video] = log.recorder.stream.getVideoTracks();
+    return log.recorder.stream.getAudioTracks()[0] === log.stream.getAudioTracks()[0] &&
+      (log.raw ? video === log.stream.getVideoTracks()[0] :
+        video === log.capture.track && log.capture.rate === 30 && log.capture.canvas === document.querySelector('#beauty-view'));
+  }));
   const mimeType = await page.evaluate(types => types.find(t => MediaRecorder.isTypeSupported(t)), types);
   assert.deepEqual(await page.evaluate(() => log.options), {
     ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 16000000,
@@ -328,6 +355,209 @@ async function layoutCheck(page, selectors) {
   assert.deepEqual(issues, [], page.viewportSize().height + 'px ' + issues.join('、'));
 }
 const cameraLayout = '#prompter, #progress, #camera button, #countdown, #hint, #elapsed, #dim';
+const beautyLayout = cameraLayout + ', #beauty-status, #beauty-caption';
+const choice = (page, label) => page.locator('#beauty-panel').getByRole('button', { name: label, exact: true });
+const openBeauty = page => page.getByRole('button', { name: '美顏', exact: true }).tap();
+async function setEffect(page, effect, level) {
+  await choice(page, effect).tap();
+  await choice(page, level).tap();
+  assert.equal(await choice(page, level).getAttribute('aria-pressed'), 'true');
+}
+async function rawPathTests(mode, height) {
+  const assets = [], page = await openPage(mode, assets);
+  await page.setViewportSize({ width: 402, height });
+  await camera(page);
+  assert.equal(await page.getByRole('button', { name: '美顏', exact: true }).count(), 1);
+  await openBeauty(page);
+  await layoutCheck(page, beautyLayout);
+  assert.ok(await page.isHidden('#compare'));
+  assert.ok(await page.isHidden('#copy-diagnostics'));
+  assert.deepEqual(assets, []);
+  if (mode === 'missing') {
+    await choice(page, '淡').tap();
+    await page.locator('#beauty-status').filter({ hasText:/失敗.*原始/ }).waitFor();
+    assert.ok(assets.some(path => path.endsWith('.task')));
+    assert.equal(await choice(page,'關').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#beauty-panel .enabled').count(), 0);
+    assert.ok(await page.isHidden('#compare'));
+  }
+  assert.equal(await page.locator('#camera canvas').count(), 0);
+  assert.ok(await page.isVisible('#preview'));
+  assert.equal(await page.evaluate(() => log.requests.length), 1);
+  await recording(page, 1);
+  await openBeauty(page);
+  assert.ok(await choice(page, '淡').isDisabled());
+  await choice(page, '單眼補齊').tap();
+  assert.ok(await choice(page, '補左眼').isDisabled());
+  assert.ok(await page.getByText('停止錄影後才能開關美顏').isVisible());
+  await layoutCheck(page, beautyLayout);
+  await page.waitForFunction(() => document.querySelector('#elapsed').textContent === '00:01');
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  assert.ok(await page.evaluate(() => log.blob.size > 0 && !log.capture));
+  if (mode === 'missing') {
+    const requests = assets.length;
+    await page.reload();
+    await camera(page);
+    assert.equal(assets.length, requests);
+  } else {
+    assert.deepEqual(assets, []);
+    assert.equal(await page.evaluate(() => log.webgl), 0);
+  }
+  await page.context().close();
+  console.log('通過：原始串流、鎖定切換', mode, height);
+}
+
+async function beautyRecording(height) {
+  const assets = [], page = await openPage('beauty', assets);
+  await page.setViewportSize({ width:402, height });
+  await page.fill('#title', 'A');
+  await page.fill('#script', '〇。'.repeat(100));
+  await page.tap('#new');
+  await camera(page);
+  await openBeauty(page);
+  assert.deepEqual(assets, []);
+  const enabledAt = await page.evaluate(() => performance.now());
+  await choice(page, '淡').tap();
+  await page.getByText('美顏載入中', { exact:true }).waitFor();
+  assert.ok(await page.isDisabled('#rec'));
+  await page.locator('#beauty-view').waitFor({ timeout:30000 });
+  for (const suffix of ['pipeline.mjs','.task','.wasm']) assert.ok(assets.some(path => path.endsWith(suffix)), suffix);
+  assert.ok(await page.locator('#beauty-view').evaluate(canvas => {
+    const video = document.querySelector('#preview'), style = getComputedStyle(canvas);
+    return canvas.width === video.videoWidth && canvas.height === video.videoHeight &&
+      style.objectFit === 'cover' && new DOMMatrix(style.transform).a === -1;
+  }));
+  assert.ok(await page.isVisible('#compare'));
+  assert.ok(await page.isHidden('#diagnostics'));
+  await layoutCheck(page, beautyLayout);
+  await page.getByText('找不到臉，美顏暫停').waitFor();
+  assert.ok(await page.evaluate(start => performance.now() - start >= 2000, enabledAt));
+  await page.tap('#next');
+  assert.match(await page.textContent('#progress'), /第 1 篇.*A/);
+  assert.equal(await offset(page), 0);
+  await recording(page, 1, false);
+  await openBeauty(page);
+  assert.ok(await choice(page,'關').isDisabled());
+  assert.ok(await page.getByText('停止錄影後才能開關美顏').isVisible());
+  await setEffect(page,'美膚','濃');
+  await setEffect(page,'單眼補齊','補左眼');
+  await setEffect(page,'美膚','關');
+  await choice(page,'單眼補齊').tap();
+  assert.match(await page.innerText('#beauty-caption'), /本人.*\n另一隻眼不會動/);
+  assert.ok(await choice(page,'關').isDisabled());
+  await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
+  await layoutCheck(page, beautyLayout);
+  await page.tap('#speed-300');
+  assert.equal(await speed(page), '300');
+  await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector('#copy')).transform).m42 < -3);
+  await page.tap('#prompter');
+  const before = await offset(page);
+  await page.tap('#back');
+  assert.ok(await offset(page) <= before);
+  assert.ok(await page.evaluate(() => log.requests.length === 1 && log.recorder.state === 'recording'
+    && log.recorder.stream.getVideoTracks()[0] === log.capture.track));
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  await page.locator('#playback').evaluate(async v => { v.muted = true; await v.play(); });
+  await page.waitForFunction(() => document.querySelector('#playback').currentTime > 0);
+  assert.ok(await page.evaluate(() => log.blob.size > 0 && log.capture.track.readyState === 'ended' &&
+    log.stream.getTracks().every(track => track.readyState === 'ended')));
+  const [download] = await Promise.all([page.waitForEvent('download'), page.tap('#save-download')]);
+  assert.match(download.suggestedFilename(), /^A-\d{8}-\d{4}\.(mp4|webm)$/);
+  assert.equal((await libraryData(page))[0].recordCount, 1);
+  assert.ok(await page.isVisible('#shoot-next'));
+  await page.context().close();
+  console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', height);
+}
+
+async function beautySettings() {
+  const page = await openPage('debug');
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    window.images = 0;
+    Worker.prototype.postMessage = function(data, ...args) {
+      if (data.image) images++;
+      return post.call(this, data, ...args);
+    };
+  });
+  await page.reload();
+  await camera(page);
+  await openBeauty(page);
+  const effects = ['美膚','眼睛','蘋果肌','法令紋','抬頭紋','下巴'];
+  for (const [level, side, values] of [['淡','補左眼',[40,20,50,60,60,30]], ['濃','補右眼',[70,40,100,100,100,60]]]) {
+    for (const effect of effects) await setEffect(page, effect, level);
+    await setEffect(page,'單眼補齊',side);
+    await openBeauty(page);
+    await page.tap('#copy-diagnostics');
+    const text = await page.evaluate(() => log.clipboard);
+    effects.forEach((effect,i) => assert.match(text, new RegExp('^' + effect + ': ' + values[i] + '$','m')));
+    assert.ok(text.includes('單眼補齊: ' + side));
+    await page.reload();
+    await camera(page);
+    await page.locator('#beauty-view').waitFor();
+    await openBeauty(page);
+    for (const name of [...effects, '單眼補齊']) {
+      await choice(page, name).tap();
+      assert.equal(await choice(page, name === '單眼補齊' ? side : level).getAttribute('aria-pressed'), 'true');
+    }
+  }
+  await page.waitForFunction(() => images >= 2);
+  await page.hover('#compare');
+  await page.mouse.down();
+  const held = await page.evaluate(() => images);
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => images), held, '原圖對照期間仍在推論');
+  await page.mouse.up();
+  await page.waitForFunction(n => images > n, held);
+  for (const effect of [...effects,'單眼補齊']) await setEffect(page,effect,'關');
+  assert.ok(await page.isHidden('#compare'));
+  assert.equal(await page.locator('#camera canvas').count(),0);
+  assert.ok(await page.evaluate(() => document.querySelector('#preview').srcObject === log.stream &&
+    log.stream.getTracks().every(t => t.readyState === 'live')));
+  await page.context().close();
+  console.log('通過：六項強度、單眼補齊、設定還原、原圖對照、診斷與關閉釋放');
+}
+async function beautyInterruptions() {
+  const assets = [], page = await openPage('beauty', assets);
+  await page.setViewportSize({ width:402, height:660 });
+  await camera(page);
+  await openBeauty(page);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/*.task', async route => { await gate; await route.continue(); }, { times:1 });
+  const pending = page.waitForRequest('**/*.task');
+  await choice(page,'淡').tap();
+  await pending;
+  await choice(page,'關').tap();
+  release();
+  await recording(page,1);
+  assert.ok(!assets.some(path => path.endsWith('worker.mjs')), '關閉後仍啟動推論');
+  assert.equal(await page.locator('#camera canvas').count(), 0);
+  await page.waitForTimeout(500);
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  await page.tap('#retake');
+  await page.tap('#confirm-retake');
+  await page.locator('#rec:enabled').waitFor();
+  await openBeauty(page);
+  await choice(page,'濃').tap();
+  await page.locator('#beauty-view').waitFor({ timeout:30000 });
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.captureStream = () => { throw Error('capture'); };
+  });
+  await page.tap('#rec');
+  await page.locator('#beauty-status').filter({ hasText:/失敗.*原始/ }).waitFor();
+  assert.ok(await page.isEnabled('#rec'));
+  assert.equal(await page.locator('#camera canvas').count(), 0);
+  await layoutCheck(page, beautyLayout);
+  await page.tap('#rec');
+  await page.waitForFunction(() => log.recorder.state === 'recording');
+  assert.ok(await page.evaluate(() => log.raw && log.requests.length === 2));
+  await page.tap('#rec');
+  await page.context().close();
+  console.log('通過：取消未完成的美顏載入、畫布錄影啟動失敗後用原始串流重試');
+}
 async function mobileTests(height) {
   const page = await openPage('queue');
   await page.setViewportSize({ width: 402, height });
@@ -561,7 +791,14 @@ try {
   server.listen(0, 'localhost');
   await once(server, 'listening');
   origin = 'http://localhost:' + server.address().port;
-  browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'] });
+  for (const height of [660,874]) {
+    await rawPathTests('raw', height);
+    await beautyRecording(height);
+    await rawPathTests('missing', height);
+  }
+  await beautySettings();
+  await beautyInterruptions();
   await queueTests();
   for (const height of [660, 874]) await mobileTests(height);
   await libraryTests();

@@ -1,9 +1,6 @@
-import { createPipeline } from './pipeline.mjs';
+import { createPreview, bindCompare, diagnosticText as lines } from './preview.mjs';
 import { EYES, ema, matchEyes, inverseEye } from './landmarks.mjs';
-import { createDiagnostics, version } from './diagnostics.mjs';
-import { restrictFetch } from './detector.mjs';
-
-restrictFetch();
+import { version } from './diagnostics.mjs';
 
 const $ = id => document.getElementById(id);
 const seconds = Number(new URLSearchParams(location.search).get('seconds'));
@@ -124,15 +121,7 @@ function original(pressed) {
   compare.setAttribute('aria-pressed', pressed);
   syncFocus();
 }
-compare.onpointerdown = event => {
-  if (!event.isPrimary) return;
-  compare.setPointerCapture(event.pointerId);
-  original(true);
-};
-compare.onpointerup = compare.onpointercancel = compare.onlostpointercapture = compare.onblur = () => original(false);
-compare.oncontextmenu = event => event.preventDefault();
-compare.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') original(true); };
-compare.onkeyup = () => original(false);
+bindCompare(compare, original);
 
 const canvas = $('preview'), record = $('record'), playback = $('playback');
 let pipeline, fpsTimer, countdown, timer, stats, recorder, capture, file;
@@ -175,8 +164,6 @@ function measure(start, end, face) {
   stats.last = start;
 }
 
-const lines = fields => Object.entries(fields).map(([k,v]) =>
-  k + ': ' + (Array.isArray(v) ? JSON.stringify(v) : v)).join('\n');
 $('copy-diagnostics').onclick = async () => {
   const text = lines(diagnostics.fields());
   const block = $('diagnostic-text');
@@ -206,7 +193,6 @@ $('start').onclick = async () => {
   $('status').textContent = '載入中';
   record.textContent = '錄 ' + duration + ' 秒';
   const video = $('source');
-  const d = diagnostics = createDiagnostics(video, settings);
   let missingSince;
   function updateStatus(now) {
     const status = missingSince == null ? '鏡像預覽' :
@@ -232,12 +218,10 @@ $('start').onclick = async () => {
       $('diagnostics').textContent = d.summary();
     }, 500);
   }
-  function onFrame(start, end, face, enabled) {
-    if (!current.model) return;
+  function onFrame(start, end, face, since) {
     if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = false;
     if (stats && recorder.state === 'recording') measure(start, end, face);
-    if (!enabled || face) missingSince = undefined;
-    else missingSince ??= start;
+    missingSince = since;
     updateStatus(end);
   }
   function onInference(start, ms) {
@@ -251,9 +235,11 @@ $('start').onclick = async () => {
     record.disabled = true;
     if (!d.lost) d.error(Error(message));
   }
-  const current = pipeline = createPipeline({
-    video, canvas, overlay:$('landmarks'), settings, diagnostics:d, onReady, onFrame, onInference, onError,
+  const { pipeline:current, diagnostics:d } = createPreview({
+    video, canvas, overlay:$('landmarks'), settings, onReady, onFrame, onInference, onError,
   });
+  pipeline = current;
+  diagnostics = d;
   try { await current.start(); }
   catch (e) { if (pipeline === current) home(e.message); }
 };

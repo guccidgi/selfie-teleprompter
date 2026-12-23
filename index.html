@@ -2,6 +2,7 @@
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob:; media-src 'self' blob:; img-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -92,7 +93,8 @@ textarea::placeholder { color: #939fa8 }
 #local svg { width: 16px; height: 16px; color: var(--mint) }
 #log-text { display: block; width: 100%; margin: 12px 0; font-size: 16px }
 #camera { background: black; overflow: hidden }
-#preview { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block }
+#preview, #beauty-view { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block }
+#beauty-view { position: absolute; inset: 0; pointer-events: none }
 #prompter {
   position: absolute; inset: 0 0 auto; height: 40%; overflow: hidden; touch-action: none;
   padding-top: calc(var(--top) + 8px); background: rgba(0,0,0,.5); color: white;
@@ -123,11 +125,39 @@ textarea::placeholder { color: #939fa8 }
   padding: 0 12px calc(var(--bottom) + 14px); gap: 6px; max-height: 60%;
   background: linear-gradient(transparent, #0005);
 }
-#dock > :not(#drawer) { flex-shrink: 0 }
+#dock > :not(#drawer, #beauty-panel) { flex-shrink: 0 }
+#take { width: 100%; max-width: 358px; height: 48px; gap: 6px }
+#take-info { flex: 1; min-width: 0 }
 #progress {
-  max-width: 100%; padding: 4px 12px; border-radius: 12px; background: #090d12cf;
+  width: fit-content; max-width: 100%; padding: 3px 9px; border-radius: 12px; background: #090d12cf;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px;
 }
+#beauty-status {
+  width: fit-content; padding-inline: 5px; background: #15120def; color: #ffe1a8;
+  font-size: 12px; line-height: 20px; border-radius: 6px;
+}
+#beauty-lock:not([hidden]) + #beauty-message:not(:empty)::before { content: ' · ' }
+#beauty-toggle { background: #0b131aec; font-size: 15px; padding: 0 10px; gap: 5px }
+#beauty-toggle svg { width: 19px; height: 19px }
+#beauty-panel, #beauty-debug {
+  width: 100%; max-width: 470px; padding: 6px; border-radius: 18px; background: #10151cf2;
+}
+#beauty-panel { overflow-y: auto }
+#beauty-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px }
+#beauty-panel button { min-width: 0; padding: 0 2px; font-size: 15px; border-radius: 12px }
+#beauty-grid button { background: #232a31 }
+#beauty-grid button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--mint) }
+#beauty-toggle.enabled, #beauty-grid .enabled { color: var(--mint); background: #183d34 }
+#beauty-panel #compare { font-size: 13px; touch-action: none; -webkit-touch-callout: none; background: #423524; color: #ffda99 }
+#beauty-panel #compare[aria-pressed=true] { background: #ffda99; color: #31200b }
+#beauty-panel.comparing { background: transparent }
+#beauty-panel.comparing :is(#beauty-grid button, #beauty-levels):not(#compare) { visibility: hidden }
+#beauty-levels { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 4px; margin-top: 5px }
+#beauty-caption { text-align: center; align-self: center; font-size: 15px; font-weight: 600 }
+#beauty-caption small { display: block; color: #cad3da; font-size: 12px }
+#beauty-levels button[aria-pressed=true], #beauty-toggle[aria-expanded=true] { color: #09241e; background: var(--mint) }
+#diagnostics { font-size: 12px; overflow-wrap: anywhere; flex: 1 }
+#copy-diagnostics { flex: none; font-size: 14px }
 #pace { width: 100%; max-width: 358px; height: 48px }
 #quick { display: flex; border-radius: 16px; background: #090d12cf }
 #quick button { background: transparent; min-width: 58px; font-size: 15px }
@@ -194,8 +224,9 @@ dialog button { flex: 1 }
 @media (max-height: 760px) and (orientation: portrait) {
   #script { min-height: 124px; padding-block: 8px }
   .editor { padding-block: 4px 10px }
-  #dock { padding-bottom: calc(var(--bottom) + 8px) }
-  #drawer { padding-block: 6px }
+  #dock { padding-bottom: calc(var(--bottom) + 6px); gap: 4px }
+  #drawer { padding-block: 4px }
+  #beauty-panel { padding-block: 4px }
   #drawer > .row + .row { margin-top: 4px }
 }
 </style>
@@ -274,7 +305,26 @@ dialog button { flex: 1 }
       </div>
       <div class="row"><label for="dim">黑底深淺</label><input id="dim" type="range" min="30" max="80" value="50"><output id="dim-value"></output></div>
     </div>
-    <div id="progress"></div>
+    <div id="beauty-debug" class="row" hidden>
+      <p id="diagnostics"></p><button id="copy-diagnostics">複製診斷</button>
+    </div>
+    <section id="beauty-panel" aria-label="美顏調整" hidden>
+      <div id="beauty-grid">
+        <button id="compare" aria-pressed="false" hidden>按住看原圖</button>
+      </div>
+      <div id="beauty-levels" role="group" aria-labelledby="beauty-caption">
+        <div id="beauty-caption"></div>
+        <button>關</button><button>淡</button><button>濃</button>
+      </div>
+    </section>
+    <div id="take" class="row">
+      <div id="take-info">
+        <div id="progress"></div>
+        <div id="beauty-status" role="status" hidden><span id="beauty-lock" hidden>停止錄影後才能開關美顏</span><span id="beauty-message"></span></div>
+      </div>
+      <button id="beauty-toggle" aria-expanded="false" aria-controls="beauty-panel">
+        <svg viewBox="0 0 24 24"><path d="M9 4Q9 12 2 13Q9 14 9 22Q10 14 17 13Q10 12 9 4ZM18 2v7m-3.5-3.5h7"/></svg>美顏</button>
+    </div>
     <div id="pace" class="row between">
       <div id="quick" role="group" aria-label="提詞速度（每分鐘字數）">
         <button id="speed-200">200</button><button id="speed-240">240</button><button id="speed-300">300</button>
@@ -667,6 +717,183 @@ panel.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') togglePause(); 
 $('back').onclick = back;
 new ResizeObserver(measure).observe($('window'));
 
+// Beauty. Only the selected levels are persisted, never a session or camera image.
+const beautyLevels = {
+  smooth: ['美膚', 40, 70], eye: ['眼睛', 20, 40], cheek: ['蘋果肌', 50, 100],
+  folds: ['法令紋', 60, 100], forehead: ['抬頭紋', 60, 100], chin: ['下巴', 30, 60],
+  match: ['單眼補齊', 'left', 'right'],
+};
+const beautyKeys = Object.keys(beautyLevels);
+const beautyPanel = $('beauty-panel'), compare = $('compare');
+const beautyDebug = new URLSearchParams(location.search).get('debug') === '1';
+const levels = {}, effects = {}, effectButtons = {};
+let feature = 'smooth', beautyRun, beautyError = '';
+let storedLevels;
+try { storedLevels = JSON.parse(read('beauty', '{}')); } catch { /* Invalid preferences stay off. */ }
+for (const key of beautyKeys) {
+  const value = storedLevels?.[key];
+  levels[key] = value === 1 || value === 2 ? value : 0;
+  const button = effectButtons[key] = document.createElement('button');
+  button.textContent = beautyLevels[key][0];
+  button.onclick = () => { feature = key; renderBeauty(); };
+  compare.before(button);
+}
+function syncEffects() {
+  for (const key of beautyKeys) {
+    const value = levels[key] && beautyLevels[key][levels[key]];
+    if (key === 'match') {
+      effects.match = !!value;
+      effects.side = value || 'left';
+    } else effects[key] = value;
+  }
+}
+syncEffects();
+const hasBeauty = () => beautyKeys.some(key => levels[key]);
+function changesPath(level) {
+  const wouldUseCanvas = beautyKeys.some(key => key === feature ? level : levels[key]);
+  return wouldUseCanvas !== !!beautyRun;
+}
+function beautyStatus() {
+  const locked = phase === 'recording' && !beautyPanel.hidden && !effects.compare;
+  const message = beautyError || (beautyRun?.loading ? '美顏載入中' : beautyRun?.missing ? '找不到臉，美顏暫停' : '');
+  $('beauty-lock').hidden = !locked;
+  $('beauty-message').textContent = message;
+  $('beauty-status').hidden = !locked && !message;
+}
+const levelButtons = Array.from($('beauty-levels').querySelectorAll('button'));
+function renderBeauty() {
+  const active = hasBeauty();
+  $('beauty-toggle').disabled = !['ready','recording'].includes(phase);
+  $('beauty-toggle').classList.toggle('enabled', active);
+  $('beauty-toggle').setAttribute('aria-expanded', !beautyPanel.hidden);
+  $('rec').disabled = phase !== 'recording' && (phase !== 'ready' || !!beautyRun?.loading || !!beautyRun?.interrupted);
+  compare.hidden = !beautyRun || beautyRun.loading || beautyRun.interrupted;
+  for (const key of beautyKeys) {
+    effectButtons[key].setAttribute('aria-pressed', feature === key);
+    effectButtons[key].classList.toggle('enabled', !!levels[key]);
+  }
+  const pair = feature === 'match';
+  $('beauty-caption').textContent = pair ? '左右以本人為準' : beautyLevels[feature][0];
+  if (pair) {
+    const note = document.createElement('small');
+    note.textContent = '另一隻眼不會動';
+    $('beauty-caption').append(note);
+  }
+  const labels = pair ? ['關','補左眼','補右眼'] : ['關','淡','濃'];
+  levelButtons.forEach((button,i) => {
+    button.textContent = labels[i];
+    button.setAttribute('aria-pressed', levels[feature] === i);
+    button.disabled = phase !== 'ready' && (phase !== 'recording' || changesPath(i));
+  });
+  $('beauty-debug').hidden = !beautyDebug || !beautyRun?.diagnostics || !beautyPanel.hidden ||
+    !$('drawer').hidden || !['ready','recording'].includes(phase);
+  beautyStatus();
+}
+function showOriginal(held) {
+  effects.compare = held;
+  beautyPanel.classList.toggle('comparing', held);
+  compare.setAttribute('aria-pressed', held);
+  beautyStatus();
+}
+function closeBeauty() {
+  const run = beautyRun;
+  beautyRun = null;
+  if (run) {
+    clearInterval(run.timer);
+    $('copy-diagnostics').onclick = null;
+    $('diagnostics').textContent = '';
+    run.capture?.getVideoTracks().forEach(track => track.stop());
+    run.pipeline?.close();
+    run.canvas?.remove();
+    showOriginal(false);
+  }
+}
+function resetBeauty(message) {
+  closeBeauty();
+  for (const key of beautyKeys) levels[key] = 0;
+  syncEffects();
+  if (!save('beauty', JSON.stringify(levels))) notice('瀏覽器無法儲存美顏設定。', true);
+  beautyError = message;
+  renderBeauty();
+}
+async function loadBeauty() {
+  const run = beautyRun = { loading:true };
+  beautyError = '';
+  renderBeauty();
+  try {
+    const { createPreview, bindCompare, diagnosticText } = await import('./beauty/preview.mjs');
+    if (beautyRun !== run) return;
+    bindCompare(compare, showOriginal);
+    const canvas = run.canvas = document.createElement('canvas');
+    canvas.id = 'beauty-view';
+    const { pipeline, diagnostics } = createPreview({
+      video:preview, canvas, settings:effects,
+      onFrame(start, end, face, since) {
+        if (beautyRun !== run) return;
+        if (run.loading) {
+          run.loading = false;
+          // Keep Safari's source video playing underneath the mirrored canvas.
+          preview.after(canvas);
+          renderBeauty();
+        }
+        const missing = since != null && end - since >= 2000;
+        if (missing !== run.missing) { run.missing = missing; beautyStatus(); }
+      },
+      onError(message) {
+        if (beautyRun !== run) return;
+        if (run.loading) return resetBeauty('美顏初始化失敗，已恢復原始畫面');
+        run.interrupted = true;
+        beautyError = phase === 'recording' ? '美顏中斷，請停止錄影' : '美顏中斷，請回稿子重開相機';
+        diagnostics.error(Error(message));
+        renderBeauty();
+      },
+    });
+    run.pipeline = pipeline;
+    run.diagnostics = diagnostics;
+    if (beautyDebug) {
+      run.timer = setInterval(() => {
+        diagnostics.recentDraw = diagnostics.drawMs / Math.max(1,diagnostics.frames);
+        $('diagnostics').textContent = diagnostics.summary();
+      }, 500);
+      $('copy-diagnostics').onclick = async () => {
+        const text = diagnosticText(diagnostics.fields());
+        try {
+          await navigator.clipboard.writeText(text);
+          $('copy-diagnostics').textContent = '已複製';
+          setTimeout(() => { $('copy-diagnostics').textContent = '複製診斷'; }, 1200);
+        } catch {
+          $('log-text').value = text;
+          $('log-dialog').showModal();
+          $('log-text').select();
+        }
+      };
+    }
+    await pipeline.start(stream);
+  } catch (error) {
+    if (beautyRun !== run) return;
+    const reason = String(error).includes('WebGL2') ? 'WebGL2 初始化' :
+      String(error).includes('captureStream') ? '畫布錄影初始化' : '美顏載入';
+    resetBeauty(reason + '失敗，已恢復原始畫面');
+  }
+}
+levelButtons.forEach((button,i) => {
+  button.onclick = () => {
+    if (button.disabled || levels[feature] === i) return;
+    levels[feature] = i;
+    syncEffects();
+    if (!save('beauty', JSON.stringify(levels))) notice('瀏覽器無法儲存美顏設定。', true);
+    if (!hasBeauty()) closeBeauty();
+    else if (!beautyRun) return loadBeauty();
+    renderBeauty();
+  };
+});
+$('beauty-toggle').onclick = () => {
+  const open = beautyPanel.hidden;
+  drawer(false);
+  beautyPanel.hidden = !open;
+  renderBeauty();
+};
+
 // Recorder
 const candidates = [
   'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
@@ -693,6 +920,8 @@ function releaseCamera() {
   session++;
   clearTimeout(timer);
   cancelAnimationFrame(frame);
+  closeBeauty();
+  beautyError = '';
   stream?.getTracks().forEach(track => track.stop());
   stream = null;
   preview.srcObject = null;
@@ -720,7 +949,10 @@ async function camera() {
     preview.muted = true;
     requestWake();
     await preview.play();
-    if (id === session) setPhase('ready');
+    if (id === session) {
+      setPhase('ready');
+      if (hasBeauty()) loadBeauty();
+    }
   } catch (error) {
     if (id === session) fail(error.name === 'NotAllowedError'
       ? '請在瀏覽器設定中允許使用相機和麥克風，再回稿子重試。'
@@ -733,11 +965,13 @@ function countdown(n) {
   timer = setTimeout(() => countdown(n - 1), 1000);
 }
 function start() {
+  if (beautyRun?.interrupted) return setPhase('ready');
   try {
     const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
     const options = { videoBitsPerSecond: 16000000 };
     if (mimeType) options.mimeType = mimeType;
-    recorder = new MediaRecorder(stream, options);
+    if (beautyRun) beautyRun.capture = beautyRun.pipeline.capture();
+    recorder = new MediaRecorder(beautyRun ? beautyRun.capture : stream, options);
     const chunks = [];
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     recorder.onerror = () => stop();
@@ -755,6 +989,10 @@ function start() {
     tick();
   } catch {
     recorder = null;
+    if (beautyRun) {
+      setPhase('ready');
+      return resetBeauty('美顏啟動失敗，已恢復原始畫面，請再按錄影');
+    }
     fail('錄影啟動失敗，請回稿子再試一次。');
   }
 }
@@ -832,18 +1070,19 @@ function show(screen) {
 function setPhase(next) {
   phase = next;
   const recording = next === 'recording';
+  const adjustable = recording || next === 'ready';
   $('to-script').disabled = recording || next === 'stopping';
   $('rotate').hidden = recording || next === 'stopping';
-  $('rec').disabled = !recording && next !== 'ready';
   $('rec').classList.toggle('stop', recording);
   $('rec').setAttribute('aria-label', recording ? '停止錄影' : '開始錄影');
-  $('back').disabled = $('rec').disabled || !chars;
+  $('back').disabled = !adjustable || !chars;
   $('next').disabled = next !== 'ready' || !nextPending();
-  $('settings').disabled = $('rec').disabled;
+  $('settings').disabled = !adjustable;
   $('hint').hidden = next !== 'ready' || !limit || !$('drawer').hidden;
   $('elapsed').hidden = !recording;
   $('countdown').hidden = next !== 'countdown';
   panel.removeAttribute('aria-pressed');
+  renderBeauty();
 }
 function fail(message) {
   releaseCamera();
@@ -852,9 +1091,12 @@ function fail(message) {
   $('error').hidden = false;
 }
 function drawer(open) {
+  showOriginal(false);
+  beautyPanel.hidden = true;
   $('drawer').hidden = !open;
   $('settings').setAttribute('aria-expanded', open);
   $('hint').hidden = open || phase !== 'ready' || !limit;
+  renderBeauty();
 }
 $('settings').onclick = () => drawer($('drawer').hidden);
 $('go').onclick = () => camera();
@@ -883,7 +1125,8 @@ function nextScript() {
 $('next').onclick = $('shoot-next').onclick = nextScript;
 $('rec').onclick = () => {
   if (phase === 'recording') return stop();
-  if (phase !== 'ready') return;
+  if (phase !== 'ready' || $('rec').disabled) return;
+  beautyError = '';
   drawer(false);
   setPhase('countdown');
   countdown(new URLSearchParams(location.search).get('countdown') === '1' ? 1 : 3);

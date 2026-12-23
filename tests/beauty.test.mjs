@@ -1098,7 +1098,8 @@ try {
   server.listen(0,'localhost');
   await once(server,'listening');
   origin = 'http://localhost:' + server.address().port;
-  browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  const launch = () => chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-unsafe-swiftshader'] });
+  browser = await launch();
   await panelLayoutTests();
   await shaderTest();
   await newEffectsTest();
@@ -1110,6 +1111,9 @@ try {
   await cameraTest();
   await textureTest();
   console.log('通過：紋理、雙眼與單眼形變、按住看原圖、美膚遮罩與無臉還原');
+  // Isolate the frame comparison from earlier WebGL workloads in Chromium's shared GPU process.
+  await browser.close();
+  browser = await launch();
   await renderTests();
   for (const [mode, message] of Object.entries({
     gl:/WebGL2/, missing:/模型/, denied:/允許.*相機/, insecure:/HTTPS/, capture:/captureStream/, recorder:/MediaRecorder/,
