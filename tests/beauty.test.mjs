@@ -229,60 +229,100 @@ async function shot(page, name) {
   });
 }
 async function checkDock(page, state) {
-  const layout = await page.evaluate(() => {
-    const rect = id => document.getElementById(id).getBoundingClientRect();
-    return {
-      top: rect('dock').top, panel: rect('panel').top, height: innerHeight,
-      overflow: document.getElementById('panel').scrollWidth > document.getElementById('panel').clientWidth,
-    };
-  });
-  const minimum = layout.height * .62;
-  assert.ok(layout.top >= minimum && layout.panel >= minimum, state + ' 遮住預覽 ' + JSON.stringify(layout));
-  assert.ok(!layout.overflow, state + ' 面板橫向溢出');
-  console.log(state + ' 控制區頂端 ' + layout.top + ' px / ' + layout.height + ' px');
-  await shot(page, state);
+  const panel = await page.locator('#panel').boundingBox();
+  const {width,height} = page.viewportSize();
+  assert.ok(panel && panel.height >= height*.9 && panel.width >= width*.9,state+' 面板未全螢幕');
+  assert.ok(await page.locator('#panel').evaluate(el => el.scrollWidth <= el.clientWidth));
+  for (const id of ['fps','diagnostics','toggle','compare']) assert.ok(await page.isVisible('#'+id));
+  await shot(page,state);
+}
+
+async function checkDrag(page,id,other,release = 'pointerup') {
+  const row = page.locator('#'+id).locator('xpath=ancestor::label');
+  const before = await row.boundingBox();
+  const opacity = await page.evaluateHandle(({id,other}) => () => {
+    const read = el => +getComputedStyle(el).opacity;
+    return [read(document.querySelector('#panel-bg')),
+      read(document.getElementById(other).closest('.slider')),
+      read(document.getElementById(id).closest('.slider'))];
+  }, {id,other});
+  assert.deepEqual(await opacity.evaluate(read => read()),[1,1,1]);
+  await page.dispatchEvent('#'+id, release==='touchcancel'?'touchstart':'pointerdown');
+  await page.waitForFunction(read => {
+    const [bg,sibling,active] = read();
+    return bg<=.15 && sibling<=.15 && active===1;
+  },opacity,{timeout:500});
+  const during = await row.boundingBox();
+  for (const prop of ['x','y','width','height']) assert.ok(Math.abs(before[prop]-during[prop])<=1,prop);
+  await shot(page,'drag-'+id+'-'+page.viewportSize().height);
+  await page.dispatchEvent('#'+id,release);
+  await page.waitForFunction(read => read().every(n => n===1),opacity,{timeout:400});
+  await opacity.dispose();
 }
 
 async function panelLayoutTests() {
-  const { page } = await open();
-  await start(page);
-  for (const height of [660,874]) {
+  const { page } = await open('texture');
+  await start(page,false);
+  await syntheticPoints(page);
+  await page.evaluate(() => __beauty.setLandmarkOverride(() => points));
+  const panel = page.locator('#panel'), hint = page.locator('#scroll-hint');
+  for (const height of [874,660]) {
     await page.setViewportSize({width:402,height});
+    assert.ok(!await panel.isVisible());
+    assert.equal(await page.textContent('#toggle'),'調整');
+    assert.deepEqual(await page.locator('#studio :is(input,button,select,summary):visible').evaluateAll(els =>
+      els.filter(el => !el.closest('#hud')).map(el => el.id)), ['toggle','compare','record']);
+    await shot(page,'closed-'+height);
+    await page.click('#toggle');
     await checkDock(page,'basic-'+height);
-    const layout = await page.evaluate(() => {
-      const panel = document.querySelector('#panel');
-      const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-      const inputs = ['smooth','eye','cheek','folds','forehead','chin'].map(id => rect('#'+id));
-      const mark = rect('.scale small');
-      return {
-        inputs, panel:rect('#panel'), summary:rect('#advanced summary'),
-        top:panel.scrollTop, overflow:panel.scrollHeight-panel.clientHeight,
-        open:document.querySelector('#advanced').open,
-        tickError:Math.abs(mark.x+mark.width/2 - (inputs[0].x+inputs[0].width*.60)),
-      };
-    });
-    const {inputs,panel,summary} = layout;
-    assert.equal(layout.open,false);
-    assert.equal(layout.top,0);
-    for (const r of [...inputs,summary]) {
-      assert.ok(r.top>=panel.top && r.bottom<=panel.bottom && r.left>=panel.left && r.right<=panel.right,
-        height+'px 面板外的控制項 '+JSON.stringify(r));
+    assert.equal(await panel.evaluate(el => el.scrollTop),0);
+    const inputs = page.locator('#basic input');
+    assert.equal(await inputs.count(),6);
+    let previous = 0;
+    for (const input of await inputs.all()) {
+      if (height===660) await input.evaluate(el => el.scrollIntoView({block:'nearest'}));
+      const rect = await input.boundingBox();
+      assert.ok(rect.width>=300 && rect.height>=44, JSON.stringify(rect));
+      assert.ok(rect.y >= (await page.locator('#hud').boundingBox()).height + 8);
+      assert.ok(rect.y+rect.height <= (await page.locator('#compare').boundingBox()).y);
+      if (height===874) assert.ok(rect.y>=previous);
+      previous = rect.y+rect.height;
     }
-    assert.equal(layout.overflow,0);
-    for (const r of inputs) assert.ok(r.width>=120 && r.height>=44,JSON.stringify(r));
-    for (let i=0;i<inputs.length;i+=2) {
-      const a = inputs[i], b = inputs[i+1];
-      assert.ok(a.top === b.top && a.right <= b.left);
-      if (i) assert.ok(inputs[i-2].bottom <= a.top);
-    }
-    assert.ok(layout.tickError<=6, '自然刻度誤差 '+layout.tickError);
-    assert.ok(!await page.isVisible('#scroll-hint'));
-    console.log('通過 T25、T26：免捲動顯示六項與進階，觸控尺寸及刻度位置正確',height,inputs[0].width,inputs[0].height);
+    if (height===874) assert.equal(await panel.evaluate(el => el.scrollTop),0);
+    await panel.evaluate(el => { el.scrollTop = 0; });
+    console.log('通過 T25：預設淨空，全螢幕單欄與觸控尺寸',height,await inputs.first().boundingBox());
+    await checkDrag(page,'smooth','eye');
+    console.log('通過 T26：拖動只留目前一列，位置不變，放手後恢復');
+    const mark = await page.locator('.scale small').boundingBox(), smooth = await inputs.first().boundingBox();
+    assert.ok(Math.abs(mark.x+mark.width/2 - (smooth.x+smooth.width*.6))<=6);
+    await page.fill('#eye','100');
+    assert.ok((await pixels(page)).right.changed>500);
+    await page.hover('#compare');
+    await page.mouse.down();
+    await page.waitForFunction(() => +getComputedStyle(document.querySelector('#panel-bg')).opacity<=.15);
+    assert.ok((await pixels(page)).all.max<=2);
+    await shot(page,'compare-'+height);
+    await page.mouse.up();
+    assert.ok((await pixels(page)).right.changed>500);
+    // A real drag moves focus away from compare after pointerdown.
+    const eye = await page.locator('#eye').boundingBox();
+    await page.mouse.move(eye.x+eye.width-12,eye.y+eye.height/2);
+    await page.mouse.down();
+    await page.mouse.move(eye.x+eye.width/2,eye.y+eye.height/2,{steps:5});
+    await page.waitForFunction(() => +getComputedStyle(document.querySelector('#panel-bg')).opacity<=.15,
+      null,{timeout:500});
+    assert.ok(Math.abs(+(await page.inputValue('#eye'))-50)<=1);
+    await page.mouse.up();
+    await page.fill('#eye','0');
+    await page.getByRole('button',{name:'完成',exact:true}).click();
+    assert.ok(!await panel.isVisible());
+    console.log('通過 T27：自然刻度、按住原圖與完成關閉');
   }
+  await page.click('#toggle');
   await page.setViewportSize({width:402,height:660});
   await page.click('#advanced summary');
   await page.check('#eye-split');
-  const panel = page.locator('#panel'), hint = page.locator('#scroll-hint');
+  await panel.evaluate(el => { el.scrollTop = 20; });
   assert.ok(await panel.evaluate(el => el.scrollHeight>el.clientHeight));
   await hint.waitFor({state:'visible'});
   await checkDock(page,'scroll-hint');
@@ -290,6 +330,7 @@ async function panelLayoutTests() {
   await hint.waitFor({state:'hidden'});
   await checkEyeColumns(page);
   await shot(page,'scroll-bottom');
+  await checkDrag(page,'eye-right','open-left','touchcancel');
   await panel.evaluate(el => { el.scrollTop = 0; });
   await hint.waitFor({state:'visible'});
   await page.setViewportSize({width:402,height:1300});
@@ -299,7 +340,7 @@ async function panelLayoutTests() {
   });
   await hint.waitFor({state:'hidden'});
   await page.context().close();
-  console.log('通過 T27：進階有更多內容才顯示提示，捲到底或面板足夠高時消失');
+  console.log('通過 T28：進階有更多內容才顯示提示，捲到底或面板足夠高時消失');
 }
 
 async function checkEyeColumns(page) {
@@ -329,10 +370,11 @@ async function checkPanelScroll(page) {
   }
   await page.setViewportSize(viewport);
 }
-async function start(page) {
+async function start(page, adjust = true) {
   await page.click('#start');
   await page.waitForFunction(() => !document.querySelector('#record').disabled || document.querySelector('#error').textContent);
   assert.equal(await page.textContent('#error'), '');
+  if (adjust) await page.click('#toggle');
 }
 
 async function diagnostics(page) {
@@ -359,7 +401,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v6');
+  assert.equal(d['測試頁版本'], 'beauty-spike v7');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -416,7 +458,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v6'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v7'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -582,7 +624,7 @@ async function newEffectsTest() {
     ['美膚','眼睛大小',...Object.values(additions)].map(name => [name,'0','100','0']));
   assert.ok(await page.getByText('自然',{exact:true}).isVisible());
   await checkDock(page,'six-controls');
-  // The collapsed panel now fits. Exercise T24 scrolling with advanced open.
+  // Exercise T24 scrolling with advanced open on a short screen.
   await page.setViewportSize({width:402,height:660});
   await page.click('#advanced summary');
   await page.locator('#panel').evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -965,6 +1007,11 @@ async function textureTest() {
   await page.selectOption('#eye-match-side','right');
   for (const id of Object.keys(additions)) await slider(id,100);
   await page.click('#record');
+  await page.click('#toggle');
+  assert.ok(!await page.isVisible('#panel'));
+  await page.click('#toggle');
+  await slider('cheek',80);
+  await slider('cheek',100);
   await page.hover('#compare');
   await page.mouse.down();
   assert.ok((await pixels(page)).all.max <= 2);
@@ -1029,7 +1076,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v6');
+  assert.equal(fields['測試頁版本'],'beauty-spike v7');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');

@@ -70,10 +70,10 @@ function update() {
   $('side').hidden = !match;
 }
 for (const id of ['eye-split','eye-match','eye-match-side','show-landmarks']) $(id).onchange = update;
-const panel = $('panel'), advanced = $('advanced');
+const panel = $('panel'), advanced = $('advanced'), wrap = $('panel-wrap');
 function updateScrollHint() {
   const more = panel.scrollHeight - panel.clientHeight - panel.scrollTop > 1;
-  $('scroll-hint').hidden = !advanced.open || panel.hidden || !more;
+  $('scroll-hint').hidden = wrap.hidden || !more;
 }
 panel.addEventListener('scroll', updateScrollHint, {passive:true});
 const panelObserver = new ResizeObserver(updateScrollHint);
@@ -90,15 +90,39 @@ $('eye-match').addEventListener('change', () => {
   if ($('eye-match').checked) $('side').scrollIntoView({block:'nearest'});
 });
 update();
-$('toggle').onclick = () => {
-  const hidden = $('panel').hidden = !$('panel').hidden;
-  $('toggle').textContent = hidden ? '調整' : '收合';
-  $('toggle').setAttribute('aria-expanded', !hidden);
-};
 const compare = $('compare');
+let dragging;
+function syncFocus() {
+  $('studio').classList.toggle('focused', !wrap.hidden && !!(dragging || settings.compare));
+}
+function focusRow(row) {
+  dragging?.classList.remove('dragging');
+  dragging = row;
+  dragging?.classList.add('dragging');
+  syncFocus();
+}
+function startDrag(event) {
+  if (event.target.matches('input[type=range]')) focusRow(event.target.closest('.slider'));
+}
+function endDrag() {
+  if (dragging) focusRow(null);
+}
+for (const type of ['pointerdown','touchstart']) panel.addEventListener(type,startDrag,{passive:true});
+for (const type of ['pointerup','pointercancel','touchend','touchcancel','blur']) {
+  window.addEventListener(type,endDrag);
+}
+function showPanel(open) {
+  wrap.hidden = !open;
+  $('toggle').textContent = open ? '完成' : '調整';
+  $('toggle').setAttribute('aria-expanded', open);
+  focusRow(null);
+  updateScrollHint();
+}
+$('toggle').onclick = () => showPanel(wrap.hidden);
 function original(pressed) {
   settings.compare = pressed;
   compare.setAttribute('aria-pressed', pressed);
+  syncFocus();
 }
 compare.onpointerdown = event => {
   if (!event.isPrimary) return;
@@ -190,6 +214,7 @@ $('start').onclick = async () => {
     if ($('status').textContent !== status) $('status').textContent = status;
   }
   function onReady() {
+    showPanel(false);
     show('studio');
     let time = performance.now(), frames = 0, drawMs = 0;
     $('diagnostics').textContent = d.summary();
