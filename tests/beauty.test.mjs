@@ -273,6 +273,20 @@ function narrowEyeTests() {
 }
 
 function eyeTests() {
+  const partial = createTracker({load:() => ({size:1.3,open:1.4,baseline:.21,count:15})});
+  const custom = {split:true,left:{size:30,open:0},right:{size:60,open:0},match:true,side:'right'};
+  const adjust = matchStrength => partial(facePoints(),1000,800,{...custom,matchStrength});
+  assert.equal(adjust(0).right.size,1.15);
+  assert.ok(!partial.calibration);
+  const half = adjust(50);
+  assert.ok(Math.abs(half.right.size-1.15*1.15)<1e-10);
+  assert.equal(half.right.open,1.2);
+  assert.equal(half.left.size,1.075);
+  assert.equal(half.left.open,1);
+  assert.equal(adjust(100).right.size,1.4);
+  assert.equal(adjust(100).right.open,1.4);
+  console.log('通過：補齊按比例套用大小和睜開倍率、保留左右眼調整與倍率上限');
+
   const options = { match:true, side:'right', eye:0 };
   const track = createTracker();
   const tick = (ms, points, fresh = true) => track(points,1000,800,options,ms,fresh)?.right;
@@ -1000,6 +1014,10 @@ async function renderTests() {
   await page.check('#eye-split');
   for (const id of ['eye-left','eye-right','open-left','open-right']) await page.fill('#'+id,'100');
   await page.waitForFunction(() => __beauty.diagnostics()['找到臉次數'] >= 4);
+  const split = await diagnostics(page);
+  assert.equal(split['生效美膚'],'100');
+  assert.equal(split['左眼倍率'],'1.250');
+  assert.equal(split['右眼睜開倍率'],'1.300');
   // Compare the number of rendered frames over the same 30 camera frames.
   const measure = () => page.evaluate(async () => {
     const video = document.querySelector('#source');
@@ -1010,7 +1028,16 @@ async function renderTests() {
     return {frames:30*(draws-first)/n, attempts:__beauty.diagnostics()['推論次數']-attempts};
   });
   const baseline = await measure();
-  for (const id of Object.keys(additions)) await page.fill('#'+id,'100');
+  // Keep the baseline unchanged. Use the old production strong levels for all effects.
+  await page.uncheck('#eye-split');
+  await page.fill('#smooth','70');
+  await page.fill('#eye','40');
+  for (const id of Object.keys(additions)) await page.fill('#'+id,id==='chin'?'60':'100');
+  await page.evaluate(() => localStorage.setItem('tp.eyeMatch',JSON.stringify({
+    right:{size:1.2,open:1.3,count:15,baseline:.2}
+  })));
+  await page.check('#eye-match');
+  await page.selectOption('#eye-match-side','right');
   const full = await measure();
   assert.equal((await diagnostics(page))['眉毛'],'100');
   assert.deepEqual(await page.evaluate(() => renderLog.at(-1)),{passes:3,uploads:0,strips:2});
@@ -1023,8 +1050,10 @@ async function renderTests() {
   });
   assert.ok(fps > 0);
   const d = await diagnostics(page);
-  assert.equal(d['生效美膚'],'100');
-  assert.equal(d['左眼倍率'],'1.250');
+  assert.equal(d['生效美膚'],'70');
+  assert.equal(d['左眼倍率'],'1.100');
+  assert.equal(d['右眼倍率'],'1.320');
+  assert.equal(d['下巴'],'60');
   assert.equal(d['右眼睜開倍率'],'1.300');
   assert.equal(d['繪製路徑'], '多段 270×480');
   assert.equal(d['遮罩尺寸'], '135×240');

@@ -71,6 +71,8 @@ export function createDiagnostics(video, settings = {}) {
       };
     },
     fields() {
+      const left = settings.split ? settings.left.size : settings.eye;
+      const right = settings.split ? settings.right.size : settings.eye;
       return {
         '測試頁版本':version, '迴圈模式':d.mode, 'rVFC 回呼數':d.callbacks,
         '繪製格數':d.frames, '推論次數':d.detections, '重複略過數':d.skips,
@@ -82,7 +84,9 @@ export function createDiagnostics(video, settings = {}) {
         '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
         '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
-        '美膚':settings.smooth, '眼睛':settings.eye, '眉毛':settings.brow ?? 0,
+        '美膚':settings.smooth, '眼睛':left===right ? left : '左右分開', '眉毛':settings.brow ?? 0,
+        '左眼強度':left, '右眼強度':right,
+        '補齊強度':settings.match ? (settings.matchStrength ?? 100) : 0,
         '單眼補齊':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
         ...d.eyeFields(),
         '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,

@@ -205,10 +205,13 @@ export function createTracker(store = {}) {
   const xy = new Float64Array(478*2);
   function track(raw, width, height, options, now = performance.now(), fresh = true) {
     const { smooth, eye, split, match, side, cheek, folds, forehead, chin } = options;
+    // The spike's on/off control still requests full compensation.
+    const amount = match ? (options.matchStrength ?? 100)/100 : 0;
+    const target = amount ? side : undefined;
     if (!raw?.length || options.compare) {
       points = filtered = eyes = brows = null;
       motion = {};
-      matchEyes.update(match ? side : undefined,null,now,false);
+      matchEyes.update(target,null,now,false);
       return null;
     }
     const resized = width !== lastWidth || height !== lastHeight;
@@ -223,18 +226,17 @@ export function createTracker(store = {}) {
       points = extendForehead(filtered);
       brows = null;
     }
-    const scale = matchEyes.update(match ? side : undefined,eyes,now,fresh);
+    const scale = matchEyes.update(target,eyes,now,fresh);
     function params(name) {
       const control = options[name];
-      const manual = split && !match;
-      const size = 1 + .25 * (manual ? control.size : eye) / 100;
-      const fixed = name === side && scale;
+      const size = 1 + .25 * (split ? control.size : eye) / 100;
+      const fixed = name === target && scale;
       if (!motion[name] || fresh) motion[name] = smoothEye(motion[name],eyes[name]);
       const {x,y,radius} = motion[name];
       return {
         ...measure(points,EYES[name]), x:x.filtered, y:y.filtered, radius:radius.filtered,
-        size:fixed ? Math.min(1.4,fixed.size * size) : size,
-        open:fixed ? fixed.open : 1 + .30 * (manual ? control.open : 0) / 100,
+        size:fixed ? Math.min(1.4,(1+(fixed.size-1)*amount)*size) : size,
+        open:fixed ? 1+(fixed.open-1)*amount : 1 + .30 * (split ? control.open : 0) / 100,
       };
     }
     if (options.brow) brows ??= browGeometry(points);
