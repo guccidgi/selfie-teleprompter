@@ -125,9 +125,14 @@ textarea::placeholder { color: #939fa8 }
   padding: 0 12px calc(var(--bottom) + 14px); gap: 6px; max-height: 60%;
   background: linear-gradient(transparent, #0005);
 }
-#dock > :not(#drawer, #beauty-panel) { flex-shrink: 0 }
-#take { width: 100%; max-width: 358px; height: 48px; gap: 6px }
-#take-info { flex: 1; min-width: 0 }
+#dock > :not(#drawer) { flex-shrink: 0 }
+#camera-notices, #hint {
+  position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none;
+}
+#camera-notices {
+  top: calc(var(--top) + 8px); width: 92%; display: flex; flex-direction: column;
+  align-items: center; gap: 4px;
+}
 #progress {
   width: fit-content; max-width: 100%; padding: 3px 9px; border-radius: 12px; background: #090d12cf;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px;
@@ -137,28 +142,26 @@ textarea::placeholder { color: #939fa8 }
   font-size: 12px; line-height: 20px; border-radius: 6px;
 }
 #beauty-lock:not([hidden]) + #beauty-message:not(:empty)::before { content: ' · ' }
-#beauty-toggle { background: #0b131aec; font-size: 15px; padding: 0 10px; gap: 5px }
-#beauty-toggle svg { width: 19px; height: 19px }
-#beauty-panel, #beauty-debug {
+#beauty-debug {
   width: 100%; max-width: 470px; padding: 6px; border-radius: 18px; background: #10151cf2;
 }
-#beauty-panel { overflow-y: auto }
+#beauty-panel #beauty-status { margin-inline: auto }
 #beauty-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px }
 #beauty-panel button { min-width: 0; padding: 0 2px; font-size: 15px; border-radius: 12px }
 #beauty-grid button { background: #232a31 }
 #beauty-grid button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--mint) }
-#beauty-toggle.enabled, #beauty-grid .enabled { color: var(--mint); background: #183d34 }
+#beauty-tab.enabled, #beauty-grid .enabled { color: var(--mint); background: #183d34 }
 #beauty-panel #compare { font-size: 13px; touch-action: none; -webkit-touch-callout: none; background: #423524; color: #ffda99 }
 #beauty-panel #compare[aria-pressed=true] { background: #ffda99; color: #31200b }
-#beauty-panel.comparing { background: transparent }
+#drawer:has(.comparing) { background: transparent; border-color: transparent }
+#drawer:has(.comparing) [role=tablist],
 #beauty-panel.comparing :is(#beauty-grid button, #beauty-levels):not(#compare) { visibility: hidden }
 #beauty-levels { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 4px; margin-top: 5px }
 #beauty-caption { text-align: center; align-self: center; font-size: 15px; font-weight: 600 }
 #beauty-caption small { display: block; color: #cad3da; font-size: 12px }
-#beauty-levels button[aria-pressed=true], #beauty-toggle[aria-expanded=true] { color: #09241e; background: var(--mint) }
+#beauty-levels button[aria-pressed=true], #drawer [aria-selected=true] { color: #09241e; background: var(--mint) }
 #diagnostics { font-size: 12px; overflow-wrap: anywhere; flex: 1 }
 #copy-diagnostics { flex: none; font-size: 14px }
-#pace { width: 100%; max-width: 358px; height: 48px }
 #quick { display: flex; border-radius: 16px; background: #090d12cf }
 #quick button { background: transparent; min-width: 58px; font-size: 15px }
 #quick button[aria-pressed=true], #settings[aria-expanded=true] { background: var(--mint); color: #09241e }
@@ -170,26 +173,35 @@ textarea::placeholder { color: #939fa8 }
   background: #090d12a8; border-radius: 16px; min-width: 54px; min-height: 62px; padding: 4px 6px;
   font-size: 13px; flex-direction: column; gap: 3px;
 }
+#back { grid-column: 2 }
 #rec {
+  grid-column: 3;
   background: #0003; border-radius: 50%; width: 80px; height: 80px; border: 4px solid white;
   box-shadow: 0 1px 6px #0004; padding: 0;
 }
 #rec::before { content: ""; background: #ff3946; width: 62px; height: 62px; border-radius: 50%; transition: .2s }
 #rec.stop::before { width: 32px; height: 32px; border-radius: 7px }
-#elapsed, #hint {
+#elapsed {
+  grid-column: 4 / -1; text-align: center;
   border-radius: 24px; padding: 6px 13px; font-variant-numeric: tabular-nums;
   font-weight: 600; background: #080a0ee6;
 }
-#hint { padding: 4px 10px; font-size: 13px; text-align: center; background: #090d12a8 }
-#prompter[aria-pressed=true] ~ #dock #elapsed::after { content: " · 提詞暫停"; color: var(--mint) }
+#hint {
+  top: calc(40% + 8px); width: max-content; max-width: 94%; padding: 9px 14px;
+  border-radius: 15px; font-size: 15px; line-height: 1.6; background: #090d12e6;
+}
+#prompter[aria-pressed=true] ~ #dock #elapsed::after { content: "提詞暫停"; display: block; font-size: 13px; color: var(--mint) }
 #elapsed::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #ff3946; margin-right: 8px; display: inline-block }
 #drawer {
   width: 100%; max-width: 470px; border: 1px solid #ffffff24; background: #11161bf5;
   padding: 12px 16px; border-radius: 22px; overflow: auto;
 }
-#drawer button { border-radius: 12px; padding: 0 8px }
+#drawer [role=tablist] { display: flex; gap: 6px; margin-bottom: 8px }
+#drawer [role=tab] { flex: 1; font-size: 16px }
+#drawer :is([role=tab], .step) { border-radius: 12px; padding: 0 8px }
 #drawer .step { font-size: 24px; font-weight: 400 }
-#drawer > .row + .row { margin-top: 8px }
+#prompt-panel > .row + .row { margin-top: 8px }
+#gesture-help { font-size: 14px; line-height: 1.5; color: var(--muted); text-align: center }
 #drawer output { font-variant-numeric: tabular-nums; color: var(--mint); font-weight: 650 }
 #drawer .number { min-width: 44px; text-align: center; font-size: 19px }
 #dim { flex: 1; width: 0; margin: 0; accent-color: var(--mint) }
@@ -224,10 +236,12 @@ dialog button { flex: 1 }
 @media (max-height: 760px) and (orientation: portrait) {
   #script { min-height: 124px; padding-block: 8px }
   .editor { padding-block: 4px 10px }
-  #dock { padding-bottom: calc(var(--bottom) + 6px); gap: 4px }
-  #drawer { padding-block: 4px }
-  #beauty-panel { padding-block: 4px }
-  #drawer > .row + .row { margin-top: 4px }
+  #dock { padding-bottom: max(var(--bottom), 6px); gap: 4px }
+  #drawer { padding: 3px 10px }
+  #drawer :is(button, input) { min-height: 44px }
+  #drawer [role=tablist] { margin-bottom: 4px }
+  #prompt-panel > .row + .row { margin-top: 2px }
+  #gesture-help { font-size: 13px; line-height: 17px }
 }
 </style>
 </head>
@@ -291,46 +305,46 @@ dialog button { flex: 1 }
   </div>
   <div id="countdown" hidden></div>
   <p id="error" role="alert" hidden></p>
+  <div id="camera-notices">
+    <div id="progress" hidden></div>
+    <div id="beauty-status" role="status" hidden><span id="beauty-lock" hidden>停止錄影後才能開關美顏</span><span id="beauty-message"></span></div>
+  </div>
+  <div id="hint" hidden></div>
   <div id="dock">
     <div id="drawer" hidden>
-      <div class="row between"><label for="speed-value">速度（字／分）</label>
-        <div class="row"><button class="step" id="speed-minus" aria-label="減速">−</button>
-          <output class="number" id="speed-value"></output>
-          <button class="step" id="speed-plus" aria-label="加速">＋</button></div>
+      <div role="tablist" aria-label="拍攝設定">
+        <button role="tab" id="prompt-tab" aria-controls="prompt-panel">提詞</button>
+        <button role="tab" id="beauty-tab" aria-controls="beauty-panel">美顏</button>
       </div>
-      <div class="row between"><label for="font-value">字級（px）</label>
-        <div class="row"><button class="step" id="font-minus" aria-label="縮小">−</button>
-          <output class="number" id="font-value"></output>
-          <button class="step" id="font-plus" aria-label="放大">＋</button></div>
-      </div>
-      <div class="row"><label for="dim">黑底深淺</label><input id="dim" type="range" min="30" max="80" value="50"><output id="dim-value"></output></div>
+      <section id="prompt-panel" role="tabpanel" aria-labelledby="prompt-tab">
+        <div class="row between"><label for="speed-value">速度（字／分）</label>
+          <div class="row"><button class="step" id="speed-minus" aria-label="減速">−</button>
+            <output class="number" id="speed-value"></output>
+            <button class="step" id="speed-plus" aria-label="加速">＋</button></div>
+        </div>
+        <div class="row between"><label for="font-value">字級（px）</label>
+          <div class="row"><button class="step" id="font-minus" aria-label="縮小">−</button>
+            <output class="number" id="font-value"></output>
+            <button class="step" id="font-plus" aria-label="放大">＋</button></div>
+        </div>
+        <div class="row"><label for="dim">黑底深淺</label><input id="dim" type="range" min="30" max="80" value="50"><output id="dim-value"></output></div>
+        <p id="gesture-help">上下拖稿子：選從哪一句開始<br>錄影中點一下稿子：暫停或繼續捲動</p>
+      </section>
+      <section id="beauty-panel" role="tabpanel" aria-labelledby="beauty-tab" hidden>
+        <div id="beauty-grid">
+          <button id="compare" aria-pressed="false" hidden>按住看原圖</button>
+        </div>
+        <div id="beauty-levels" role="group" aria-labelledby="beauty-caption">
+          <div id="beauty-caption"></div>
+          <button>關</button><button>淡</button><button>濃</button>
+        </div>
+      </section>
     </div>
     <div id="beauty-debug" class="row" hidden>
       <p id="diagnostics"></p><button id="copy-diagnostics">複製診斷</button>
     </div>
-    <section id="beauty-panel" aria-label="美顏調整" hidden>
-      <div id="beauty-grid">
-        <button id="compare" aria-pressed="false" hidden>按住看原圖</button>
-      </div>
-      <div id="beauty-levels" role="group" aria-labelledby="beauty-caption">
-        <div id="beauty-caption"></div>
-        <button>關</button><button>淡</button><button>濃</button>
-      </div>
-    </section>
-    <div id="take" class="row">
-      <div id="take-info">
-        <div id="progress"></div>
-        <div id="beauty-status" role="status" hidden><span id="beauty-lock" hidden>停止錄影後才能開關美顏</span><span id="beauty-message"></span></div>
-      </div>
-      <button id="beauty-toggle" aria-expanded="false" aria-controls="beauty-panel">
-        <svg viewBox="0 0 24 24"><path d="M9 4Q9 12 2 13Q9 14 9 22Q10 14 17 13Q10 12 9 4ZM18 2v7m-3.5-3.5h7"/></svg>美顏</button>
-    </div>
-    <div id="pace" class="row between">
-      <div id="quick" role="group" aria-label="提詞速度（每分鐘字數）">
-        <button id="speed-200">200</button><button id="speed-240">240</button><button id="speed-300">300</button>
-      </div>
-      <div id="hint" hidden>拖曳調整起點<br>錄影時輕點暫停提詞</div>
-      <div id="elapsed" hidden></div>
+    <div id="quick" role="group" aria-label="提詞速度（每分鐘字數）">
+      <button id="speed-200">200</button><button id="speed-240">240</button><button id="speed-300">300</button>
     </div>
     <div id="controls">
       <button class="tool" id="to-script"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>回稿子</button>
@@ -340,6 +354,7 @@ dialog button { flex: 1 }
       <button class="tool" id="settings" aria-expanded="false" aria-controls="drawer">
         <svg viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>設定
       </button>
+      <div id="elapsed" hidden>00:00</div>
     </div>
   </div>
 </section>
@@ -720,7 +735,7 @@ new ResizeObserver(measure).observe($('window'));
 // Beauty. Only the selected levels are persisted, never a session or camera image.
 const beautyLevels = {
   smooth: ['美膚', 40, 70], eye: ['眼睛', 20, 40], cheek: ['蘋果肌', 50, 100],
-  folds: ['法令紋', 60, 100], forehead: ['抬頭紋', 60, 100], chin: ['下巴', 30, 60],
+  folds: ['法令紋', 60, 100], forehead: ['抬頭紋', 60, 100], chin: ['尖下巴', 30, 60],
   match: ['單眼補齊', 'left', 'right'],
 };
 const beautyKeys = Object.keys(beautyLevels);
@@ -762,10 +777,7 @@ function beautyStatus() {
 }
 const levelButtons = Array.from($('beauty-levels').querySelectorAll('button'));
 function renderBeauty() {
-  const active = hasBeauty();
-  $('beauty-toggle').disabled = !['ready','recording'].includes(phase);
-  $('beauty-toggle').classList.toggle('enabled', active);
-  $('beauty-toggle').setAttribute('aria-expanded', !beautyPanel.hidden);
+  $('beauty-tab').classList.toggle('enabled', hasBeauty());
   $('rec').disabled = phase !== 'recording' && (phase !== 'ready' || !!beautyRun?.loading || !!beautyRun?.interrupted);
   compare.hidden = !beautyRun || beautyRun.loading || beautyRun.interrupted;
   for (const key of beautyKeys) {
@@ -785,8 +797,7 @@ function renderBeauty() {
     button.setAttribute('aria-pressed', levels[feature] === i);
     button.disabled = phase !== 'ready' && (phase !== 'recording' || changesPath(i));
   });
-  $('beauty-debug').hidden = !beautyDebug || !beautyRun?.diagnostics || !beautyPanel.hidden ||
-    !$('drawer').hidden || !['ready','recording'].includes(phase);
+  $('beauty-debug').hidden = !beautyDebug || !beautyRun?.diagnostics || !$('drawer').hidden || phase !== 'ready';
   beautyStatus();
 }
 function showOriginal(held) {
@@ -887,12 +898,6 @@ levelButtons.forEach((button,i) => {
     renderBeauty();
   };
 });
-$('beauty-toggle').onclick = () => {
-  const open = beautyPanel.hidden;
-  drawer(false);
-  beautyPanel.hidden = !open;
-  renderBeauty();
-};
 
 // Recorder
 const candidates = [
@@ -1067,19 +1072,46 @@ $('confirm-retake').onclick = () => { $('confirm').close(); retake(); };
 function show(screen) {
   for (const id of ['home', 'camera', 'result']) $(id).hidden = id !== screen;
 }
+let progressFade, hintTimer;
+let hintSeen = read('hintSeen', '') === '1';
+function hideHint() {
+  clearTimeout(hintTimer);
+  $('hint').hidden = true;
+}
+function showScriptInfo() {
+  const progress = $('progress');
+  progressFade?.cancel();
+  progress.hidden = false;
+  progressFade = progress.animate([{ opacity:1 }, { opacity:0 }], { delay:1800, duration:200 });
+  progressFade.onfinish = () => { progress.hidden = true; };
+  if (hintSeen) return;
+  hintSeen = true;
+  save('hintSeen', '1');
+  $('hint').innerHTML = $('gesture-help').innerHTML;
+  $('hint').hidden = false;
+  $('camera').addEventListener('pointerdown', hideHint, { capture:true, once:true });
+  hintTimer = setTimeout(hideHint, 5000);
+}
 function setPhase(next) {
+  const entering = phase === 'opening' || phase === 'ready';
   phase = next;
   const recording = next === 'recording';
-  const adjustable = recording || next === 'ready';
+  const filming = recording || next === 'countdown' || next === 'stopping';
+  for (const id of ['to-script','next','settings']) $(id).hidden = filming;
   $('to-script').disabled = recording || next === 'stopping';
   $('rotate').hidden = recording || next === 'stopping';
-  $('rec').classList.toggle('stop', recording);
-  $('rec').setAttribute('aria-label', recording ? '停止錄影' : '開始錄影');
-  $('back').disabled = !adjustable || !chars;
+  $('rec').classList.toggle('stop', filming);
+  $('rec').setAttribute('aria-label', filming ? '停止錄影' : '開始錄影');
+  $('back').disabled = (!recording && next !== 'ready') || !chars;
   $('next').disabled = next !== 'ready' || !nextPending();
-  $('settings').disabled = !adjustable;
-  $('hint').hidden = next !== 'ready' || !limit || !$('drawer').hidden;
-  $('elapsed').hidden = !recording;
+  $('settings').disabled = next !== 'ready';
+  if (next === 'ready' && entering) showScriptInfo();
+  else {
+    $('progress').hidden = true;
+    hideHint();
+  }
+  $('elapsed').hidden = !filming;
+  if (next === 'countdown') $('elapsed').textContent = '00:00';
   $('countdown').hidden = next !== 'countdown';
   panel.removeAttribute('aria-pressed');
   renderBeauty();
@@ -1090,13 +1122,27 @@ function fail(message) {
   $('error').textContent = message;
   $('error').hidden = false;
 }
+let settingsTab = read('settingsTab', 'prompt') === 'beauty' ? 'beauty' : 'prompt';
 function drawer(open) {
   showOriginal(false);
-  beautyPanel.hidden = true;
   $('drawer').hidden = !open;
   $('settings').setAttribute('aria-expanded', open);
-  $('hint').hidden = open || phase !== 'ready' || !limit;
+  const beauty = settingsTab === 'beauty';
+  $('prompt-tab').setAttribute('aria-selected', !beauty);
+  $('beauty-tab').setAttribute('aria-selected', beauty);
+  $('prompt-panel').hidden = beauty;
+  beautyPanel.hidden = !open || !beauty;
+  if (beautyPanel.hidden) $('camera-notices').append($('beauty-status'));
+  else beautyPanel.prepend($('beauty-status'));
+  if (open) hideHint();
   renderBeauty();
+}
+for (const tab of ['prompt','beauty']) {
+  $(tab + '-tab').onclick = () => {
+    settingsTab = tab;
+    save('settingsTab', tab);
+    drawer(true);
+  };
 }
 $('settings').onclick = () => drawer($('drawer').hidden);
 $('go').onclick = () => camera();
