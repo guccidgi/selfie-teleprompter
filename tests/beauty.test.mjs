@@ -90,6 +90,14 @@ async function open(mode = '') {
         ctx.fillRect(138,252,204,4);
         ctx.fillRect(210,545,60,4);
         ctx.fillRect(208,442,64,4);
+        // Uniform vertical swatches keep the mid-brow profiles independent
+        // of the horizontal contrast bar. Leave both outer ends bare.
+        ctx.fillStyle = '#73322a';
+        ctx.fillRect(155,250,10,6);
+        ctx.fillRect(158,230,4,50);
+        ctx.fillStyle = '#273456';
+        ctx.fillRect(315,250,10,6);
+        ctx.fillRect(318,230,4,50);
         ctx.lineWidth = 4;
         ctx.strokeStyle = '#a06f53';
         for (const sign of [-1,1]) {
@@ -137,9 +145,9 @@ async function open(mode = '') {
       }
       start(ms) { window.timeslice = ms; super.start(ms); }
     };
-    // Count all passes but read pixels / count frames only on the default framebuffer.
+    // Count full-frame passes and local overlays separately. Count each frame once.
     const proto = WebGL2RenderingContext.prototype;
-    const {drawArrays,texImage2D,bindFramebuffer} = proto;
+    const {drawArrays,drawArraysInstanced,texImage2D,bindFramebuffer} = proto;
     let offscreen = false, passes = 0, uploads = 0;
     window.renderLog = [];
     proto.bindFramebuffer = function(target, fbo) {
@@ -150,12 +158,17 @@ async function open(mode = '') {
       if (this.canvas.id === 'preview' && args.at(-1) instanceof HTMLCanvasElement) uploads++;
       return texImage2D.apply(this,args);
     };
+    proto.drawArraysInstanced = function(mode,first,count,instances) {
+      drawArraysInstanced.call(this,mode,first,count,instances);
+      if (this.canvas.id === 'preview' && !offscreen && mode === this.TRIANGLE_STRIP)
+        renderLog.at(-1).strips += instances;
+    };
     proto.drawArrays = function(...args) {
       drawArrays.apply(this, args);
       if (this.canvas.id === 'preview') {
         passes++;
         if (offscreen) return;
-        renderLog.push({passes,uploads});
+        renderLog.push({passes,uploads,strips:0});
         passes = uploads = 0;
         window.firstDraw ??= performance.now();
         draws++;
@@ -163,7 +176,8 @@ async function open(mode = '') {
       if (this.canvas.id === 'preview' && window.sample) {
         const sample = window.sample;
         window.sample = null;
-        sample(this.canvas);
+        // Include local overlays drawn after the full-frame pass.
+        queueMicrotask(() => sample(this.canvas));
       }
     };
   }, mode);
@@ -470,7 +484,7 @@ async function panelLayoutTests() {
     await checkDock(page,'basic-'+height);
     assert.equal(await panel.evaluate(el => el.scrollTop),0);
     const inputs = page.locator('#basic input');
-    assert.equal(await inputs.count(),6);
+    assert.equal(await inputs.count(),7);
     let previous = 0;
     for (const input of await inputs.all()) {
       if (height===660) await input.evaluate(el => el.scrollIntoView({block:'nearest'}));
@@ -757,7 +771,16 @@ async function pixels(page, grid = false) {
         }
         return sum/48;
       }
+      function brightness(x,y,width,height) {
+        let sum = 0;
+        for (let j=y;j<y+height;j++) for (let i=x;i<x+width;i++) {
+          const n = (j*w+i)*4;
+          sum += .299*b[n]+.587*b[n+1]+.114*b[n+2];
+        }
+        return sum/(width*height);
+      }
       const fold = sign => i => [Math.floor(240+sign*(55+(12.5+i)*29/73)),474+i,12,0];
+      const column = x => Array.from({length:50},(_,i) => brightness(x-1,230+i,2,1));
       resolve({
         ...(grid && {
           cheek: [a,b].map(image => [mark(image,135,422),mark(image,345,422)]),
@@ -766,6 +789,15 @@ async function pixels(page, grid = false) {
           folds: [-1,1].map(sign => [a,b].map(image => contrast(image,fold(sign)))),
           lines:[a,b].map(image => contrast(image,i => [190+2*i,155,0,12])),
           temple:region(100,200,280,65), upperLip:region(180,535,120,30),
+          render:renderLog.at(-1),
+          // Body at x=160/320, halfway along the 14% extensions at x≈103/366.
+          profiles:[[column(160),column(103)],[column(320),column(366)]],
+          brows:[brightness(156,252,8,3),brightness(316,252,8,3),
+            brightness(115,258,6,3),brightness(350,258,6,3),
+            brightness(107,260,3,1),brightness(360,260,2,1)],
+          tips:[brightness(99,261,3,2),brightness(367,262,2,1)],
+          bridge:region(211,226,68,54), beyond:region(70,240,24,40),
+          tails:[118,352].map(x => Array.from(b.slice((259*w+x)*4,(259*w+x)*4+3))),
         }),
         center: region((w>>1)-50,(h>>1)-50,100,100),
         ...(w === 480 && {
@@ -791,8 +823,15 @@ async function syntheticPoints(page) {
     oval([10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109],240,400,190,300,-Math.PI/2);
     oval([133,154,153,155,145,144,163,7,33,246,161,160,159,158,157,173],160,316,42,24);
     oval([263,249,390,373,374,380,381,382,362,398,384,385,386,387,388,466],320,316,42,24);
-    oval([55,65,52,53,46,70,63,105,66,107],160,255,52,15);
-    oval([285,295,282,283,276,300,293,334,296,336],320,255,52,15);
+    function brow(upper,lower,x,step) {
+      [260,255,253,255,257].forEach((y,i) => {
+        const half = [5,9,10,9,6][i];
+        p[upper[i]] = {x:(x+i*step)/480,y:(y-half)/800};
+        p[lower[i]] = {x:(x+i*step)/480,y:(y+half)/800};
+      });
+    }
+    brow([70,63,105,66,107],[46,53,52,65,55],110,25);
+    brow([300,293,334,296,336],[276,283,282,295,285],360,-20);
     oval([291,375,321,405,314,17,84,181,91,146,61,185,40,39,37,0,267,269,270,409],240,550,70,32);
     p[98] = {x:200/480,y:445/800};
     p[327] = {x:280/480,y:445/800};
@@ -805,7 +844,29 @@ async function syntheticPoints(page) {
   });
 }
 
-const additions = { cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴' };
+const additions = { brow:'眉毛', cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴' };
+
+function checkBrowProfiles(off,strong) {
+  const profiles = strong.profiles.map((sections,i) => {
+    const [body,tail] = sections.map((s,j) => s.map((v,k) => off.profiles[i][j][k]-v));
+    // A visible change must exceed 8 levels of luminance on the 0–255 scale.
+    const dark = delta => delta > 8;
+    const width = body.filter(dark).length;
+    const tailWidth = tail.filter(dark).length;
+    // Synthetic middle pair y=243..263. Average the pixels on either side of each sample.
+    const at = y => (body[y-231]+body[y-230])/2;
+    const center = 230+(body.findIndex(dark)+body.findLastIndex(dark)+1)/2;
+    return {width, ratio:width/20, quarters:[at(248)/at(253),at(258)/at(253)],
+      tailWidth, tailRatio:tailWidth/width, center};
+  });
+  console.log('濃眉截面（本人右、左）',profiles);
+  for (const p of profiles) {
+    assert.ok(p.ratio>=.9,'眉身加深寬度不足');
+    assert.ok(p.quarters.every(r => Number.isFinite(r) && r>=.7),'眉身加深過度集中在中心線');
+    assert.ok(p.tailRatio>=.35,'延伸段中點太細');
+    assert.ok(p.center>=255 && p.center<=257,'加深中心應落在原中線下方 2–4 px');
+  }
+}
 
 async function newEffectsTest() {
   const { page } = await open('grid');
@@ -816,7 +877,7 @@ async function newEffectsTest() {
     [el.getAttribute('aria-label'),el.min,el.max,el.value])),
     ['美膚','眼睛大小',...Object.values(additions)].map(name => [name,'0','100','0']));
   assert.ok(await page.getByText('自然',{exact:true}).isVisible());
-  await checkDock(page,'six-controls');
+  await checkDock(page,'seven-controls');
   // Exercise T24 scrolling with advanced open on a short screen.
   await page.setViewportSize({width:402,height:660});
   await page.click('#advanced summary');
@@ -829,7 +890,7 @@ async function newEffectsTest() {
   }));
   await page.click('#advanced summary');
   await page.setViewportSize({width:402,height:874});
-  console.log('通過 T24：基本區六條滑桿預設 0，面板內可捲到下巴');
+  console.log('通過 T24：基本區七條滑桿預設 0，面板內可捲到下巴');
   assert.ok((await pixels(page)).all.max <= 2);
   assert.equal((await diagnostics(page))['推論次數'],'0');
   async function isolate(id,unchanged) {
@@ -840,6 +901,42 @@ async function newEffectsTest() {
     assert.ok((await pixels(page)).all.max <= 2);
     return r;
   }
+  const off = await pixels(page,true);
+  await page.fill('#brow','50');
+  const light = await pixels(page,true);
+  await page.fill('#brow','100');
+  const strong = await pixels(page,true);
+  checkBrowProfiles(off,strong);
+  assert.deepEqual(off.render,{passes:1,uploads:0,strips:0});
+  for (const r of [light,strong]) assert.deepEqual(r.render,{passes:1,uploads:0,strips:2});
+  for (const key of ['forehead','hair','left','right','face','bridge','beyond','outside']) {
+    for (const r of [light,strong]) assert.ok(r[key].max<=2,'眉毛改到 '+key);
+  }
+  off.brows.forEach((v,i) => {
+    assert.ok(v > light.brows[i]+2 && light.brows[i] > strong.brows[i]+2,
+      JSON.stringify([i,v,light.brows[i],strong.brows[i]]));
+  });
+  off.tips.forEach((v,i) => {
+    assert.ok(Math.abs(v-light.tips[i])<=2 && v-strong.tips[i]>2, '濃的延伸應比淡長');
+  });
+  // The mid-brow swatches differ, but both bare tails have identical skin.
+  // The darker blue swatch should tint both sides, at both strengths.
+  assert.ok(off.brows[0]>off.brows[1]+10);
+  for (const [result,opacity] of [[light,.18],[strong,.36]]) {
+    const [right,left] = result.tails;
+    assert.ok(right.every((v,i) => Math.abs(v-left[i])<=2),'兩邊補色不同 '+JSON.stringify(result.tails));
+    const expected = [0x27,0x34,0x56].map((v,i) => off.tails[0][i]*(1-opacity+opacity*v/255));
+    assert.ok(right.every((v,i) => Math.abs(v-expected[i])<=2),'兩眉應共用最暗的取樣色');
+  }
+  console.log('通過：兩眉共用最暗的取樣色，淡與濃的眉尾 RGB',light.tails,strong.tails);
+  const report = await diagnostics(page);
+  assert.equal(report['眉毛'],'100');
+  assert.ok(Math.abs(+report['右眉長度 (px)']-101)<1 && Math.abs(+report['左眉長度 (px)']-81)<1);
+  await page.fill('#brow','0');
+  const restored = await pixels(page,true);
+  assert.equal(restored.all.max,0);
+  assert.deepEqual(restored.render,off.render);
+  console.log('通過：兩眉補色、裸露眉尾、延伸長度、濃淡、眉外與關閉還原');
   const {cheek:[base,lift]} = await isolate('cheek',['outside','sideGrid','left','right','lip','nose']);
   assert.ok(lift[0][0]<base[0][0]-1 && lift[1][0]>base[1][0]+1);
   assert.ok(lift.every((p,i) => p[1]<base[i][1]-1));
@@ -915,6 +1012,8 @@ async function renderTests() {
   const baseline = await measure();
   for (const id of Object.keys(additions)) await page.fill('#'+id,'100');
   const full = await measure();
+  assert.equal((await diagnostics(page))['眉毛'],'100');
+  assert.deepEqual(await page.evaluate(() => renderLog.at(-1)),{passes:3,uploads:0,strips:2});
   assert.ok(baseline.attempts && full.attempts && full.frames>=baseline.frames, JSON.stringify({baseline,full}));
   console.log('通過 T23：每 30 個相機影格的繪製格數',baseline,full);
   const fps = await page.evaluate(async () => {

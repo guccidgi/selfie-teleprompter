@@ -377,6 +377,32 @@ const beautyLayout = cameraLayout + ', #beauty-caption';
 const gestures = '上下拖稿子：選從哪一句開始\n錄影中點一下稿子：暫停或繼續捲動';
 const tab = (page, name) => page.getByRole('tab', { name, exact: true });
 const choice = (page, label) => page.locator('#beauty-panel').getByRole('button', { name: label, exact: true });
+const finishBeauty = page => page.getByRole('button', { name:'完成', exact:true }).tap();
+async function checkBeautyMode(page, compare = false) {
+  await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
+  for (const id of ['prompter','copy','progress','hint','quick','controls','rec','settings','dim']) {
+    assert.ok(await page.isHidden('#'+id), '美顏模式仍顯示 '+id);
+  }
+  assert.ok(await page.getByRole('button',{ name:'完成', exact:true }).isVisible());
+  assert.equal(await page.isVisible('#compare'),compare);
+  assert.equal(await page.locator('#drawer [role=tab]:visible').count(),2);
+  assert.equal(await page.locator('#beauty-grid button:visible').count(),8);
+  assert.equal(await page.locator('#beauty-levels button:not(#recalibrate):visible').count(),3);
+  await layoutCheck(page,'#drawer button, #beauty-caption, #beauty-status, #eye-notice');
+  const {height} = page.viewportSize();
+  const rect = await page.locator('#drawer').evaluate(el => {
+    const {top,bottom} = el.getBoundingClientRect();
+    const fits = !el.scrollTop && el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth;
+    const clear = [...document.querySelectorAll('#camera *:not(video,canvas)')].every(node =>
+      !node.getClientRects().length || getComputedStyle(node).visibility==='hidden' ||
+      node.getBoundingClientRect().height===0 || node.getBoundingClientRect().top>=top);
+    return {top,bottom,fits,clear};
+  });
+  assert.ok(rect.fits && rect.clear,JSON.stringify(rect));
+  assert.ok(rect.top/height >= (height===660 ? .58 : .66), JSON.stringify(rect));
+  assert.equal(rect.bottom,height-34,'面板應貼齊底部安全區');
+  if (compare) console.log(height+'px 美顏面板上緣',rect.top,(100*rect.top/height).toFixed(1)+'%');
+}
 async function openBeauty(page) {
   await page.tap('#settings');
   await tab(page, '美顏').tap();
@@ -412,6 +438,7 @@ async function cameraHints(height) {
   const assets = [], page = await openPage('raw', assets);
   await page.setViewportSize({ width:402, height });
   await page.fill('#title','A');
+  await page.fill('#script','〇。'.repeat(100));
   await page.tap('#new');
   await page.fill('#title','B');
   await camera(page);
@@ -437,21 +464,37 @@ async function cameraHints(height) {
   assert.match(await page.innerText('#progress'), /第 1 篇.*A/);
   await page.waitForTimeout(2500);
   await checkControls(page, '待機');
+  await dragUp(page,120);
+  assert.ok(await offset(page)>100);
   await page.tap('#settings');
+  await page.tap('#speed-plus');
+  const state = async () => [await offset(page),await speed(page),await background(page),await page.getAttribute('#prompter','aria-pressed')];
+  const before = await state();
   assert.equal(await tab(page,'提詞').getAttribute('aria-selected'),'true');
   assert.equal(await page.innerText('#gesture-help'), gestures);
   await layoutCheck(page, cameraLayout);
   await tab(page,'美顏').tap();
+  await checkBeautyMode(page);
   assert.ok(await choice(page,'尖下巴').isVisible());
   assert.equal(await choice(page,'下巴').count(),0);
-  await page.tap('#settings');
+  await finishBeauty(page);
+  assert.ok(await page.isHidden('#drawer'));
+  for (const id of ['prompter','copy','quick','controls']) assert.ok(await page.isVisible('#'+id));
+  assert.deepEqual(await state(),before);
   await page.tap('#settings');
   assert.equal(await tab(page,'美顏').getAttribute('aria-selected'),'true');
+  await checkBeautyMode(page);
+  await tab(page,'提詞').tap();
+  for (const id of ['prompter','copy','dim','quick','controls']) assert.ok(await page.isVisible('#'+id));
+  assert.deepEqual(await state(),before);
+  assert.ok(await page.isHidden('#beauty-done'));
+  await tab(page,'美顏').tap();
   await page.reload();
   await camera(page);
   assert.ok(await page.isHidden('#hint'));
   await page.tap('#settings');
   assert.ok(await page.isVisible('#drawer #beauty-panel'));
+  await checkBeautyMode(page);
   await tab(page,'提詞').tap();
   assert.ok(await page.isVisible('#dim'));
   assert.ok(await page.isHidden('#beauty-panel'));
@@ -505,7 +548,7 @@ async function rawPathTests(mode, height) {
   assert.ok(await page.isHidden('#brand-intro'));
   assert.equal(await page.getByRole('button', { name: '美顏', exact: true }).count(), 0);
   await openBeauty(page);
-  await layoutCheck(page, beautyLayout);
+  await checkBeautyMode(page);
   assert.ok(await page.isHidden('#compare'));
   assert.ok(await page.isHidden('#copy-diagnostics'));
   assert.deepEqual(assets, []);
@@ -516,9 +559,10 @@ async function rawPathTests(mode, height) {
     assert.equal(await choice(page,'關').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#beauty-panel .enabled').count(), 0);
     assert.ok(await page.isHidden('#compare'));
-    await page.tap('#settings');
-    assert.ok(await page.isVisible('#beauty-status'));
+    await checkBeautyMode(page);
   }
+  await finishBeauty(page);
+  if (mode === 'missing') assert.ok(await page.isVisible('#beauty-status'));
   assert.equal(await page.locator('#camera canvas').count(), 0);
   assert.ok(await page.isVisible('#preview'));
   assert.equal(await page.evaluate(() => log.requests.length), 1);
@@ -545,7 +589,7 @@ async function rawPathTests(mode, height) {
   console.log('通過：原始串流、鎖定切換', mode, height);
 }
 
-async function beautyRecording(height) {
+async function beautyRecording(height, effect = '美膚') {
   const assets = [], page = await openPage('beauty', assets);
   await page.setViewportSize({ width:402, height });
   await page.fill('#title', 'A');
@@ -553,6 +597,9 @@ async function beautyRecording(height) {
   await page.tap('#new');
   await camera(page);
   await openBeauty(page);
+  assert.deepEqual(await page.locator('#beauty-grid button').allTextContents(),
+    ['美膚','眼睛','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴','單眼補齊']);
+  await choice(page,effect).tap();
   assert.deepEqual(assets, []);
   const enabledAt = await page.evaluate(() => performance.now());
   await choice(page, '淡').tap();
@@ -567,17 +614,18 @@ async function beautyRecording(height) {
   }));
   assert.ok(await page.isVisible('#compare'));
   assert.ok(await page.isHidden('#diagnostics'));
-  await setEffect(page,'美膚','濃');
+  await setEffect(page,effect,'濃');
   await setEffect(page,'單眼補齊','補左眼');
-  await setEffect(page,'美膚','關');
+  await setEffect(page,effect,'關');
   await choice(page,'單眼補齊').tap();
   assert.match(await page.innerText('#beauty-caption'), /左右以本人為準\s*另一隻眼不會動/);
-  await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
-  await layoutCheck(page, beautyLayout);
-  await setEffect(page,'美膚','淡');
+  await checkBeautyMode(page,true);
+  await setEffect(page,effect,'淡');
   await setEffect(page,'單眼補齊','關');
-  await choice(page,'美膚').tap();
-  await page.tap('#settings');
+  await choice(page,effect).tap();
+  assert.deepEqual(await page.locator('#beauty-grid .enabled').allTextContents(),[effect]);
+  await checkBeautyMode(page,true);
+  await finishBeauty(page);
   await page.getByText('找不到臉，美顏暫停').waitFor();
   assert.ok(await page.evaluate(start => performance.now() - start >= 2000, enabledAt));
   await layoutCheck(page, '#beauty-status, #progress, #camera button');
@@ -608,7 +656,7 @@ async function beautyRecording(height) {
   assert.equal((await libraryData(page))[0].recordCount, 1);
   assert.ok(await page.isVisible('#shoot-next'));
   await page.context().close();
-  console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', height);
+  console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', effect, height);
 }
 
 async function eyeCalibration() {
@@ -656,8 +704,7 @@ async function eyeCalibration() {
   assert.ok(Math.abs(right.baseline-.30)<.001);
   for (const height of [660,874]) {
     await page.setViewportSize({width:402,height});
-    await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
-    await layoutCheck(page,beautyLayout);
+    await checkBeautyMode(page,true);
     assert.ok(await retry.isVisible());
     assert.ok(await page.locator('#drawer').evaluate(el => el.scrollHeight<=el.clientHeight));
   }
@@ -677,7 +724,7 @@ async function eyeCalibration() {
   await page.evaluate(() => window.widths=[100,80]);
   await choice(page,'補左眼').tap();
   await measuring.waitFor();
-  await page.tap('#settings');
+  await finishBeauty(page);
   await done.waitFor();
   const both = await saved();
   assert.deepEqual(both.right,right);
@@ -696,6 +743,12 @@ async function eyeCalibration() {
   await retry.tap();
   await measuring.waitFor();
   await page.getByText(/未能校正/).waitFor({timeout:8500});
+  // Both the long calibration failure and the missing-face notice must fit.
+  assert.ok(await page.isVisible('#beauty-status'));
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await checkBeautyMode(page,true);
+  }
   assert.ok(!(await saved()).right);
   assert.deepEqual((await saved()).left,both.left);
   await choice(page,'關').tap();
@@ -723,11 +776,13 @@ async function beautySettings() {
   await openBeauty(page);
   await choice(page,'尖下巴').tap();
   assert.equal(await choice(page,'濃').getAttribute('aria-pressed'), 'true');
-  const effects = ['美膚','眼睛','蘋果肌','法令紋','抬頭紋','尖下巴'];
-  for (const [level, side, values] of [['淡','補左眼',[40,20,50,60,60,30]], ['濃','補右眼',[70,40,100,100,100,60]]]) {
+  const effects = ['美膚','眼睛','眉毛','蘋果肌','法令紋','抬頭紋','尖下巴'];
+  const browLevel = () => page.evaluate(() => JSON.parse(localStorage.getItem('tp.beauty')).brow);
+  for (const [level, side, values] of [['淡','補左眼',[40,20,50,50,60,60,30]], ['濃','補右眼',[70,40,100,100,100,100,60]]]) {
     for (const effect of effects) await setEffect(page, effect, level);
+    assert.equal(await browLevel(),level==='淡'?1:2);
     await setEffect(page,'單眼補齊',side);
-    await page.tap('#settings');
+    await finishBeauty(page);
     await page.tap('#copy-diagnostics');
     const text = await page.evaluate(() => log.clipboard);
     // The shared diagnostic field keeps its original name.
@@ -746,17 +801,21 @@ async function beautySettings() {
   await page.hover('#compare');
   await page.mouse.down();
   const held = await page.evaluate(() => images);
+  assert.ok(await page.isVisible('#compare') && await page.isHidden('#beauty-done'));
+  assert.ok(await page.isHidden('#beauty-grid') && await page.isHidden('#prompter'));
   await page.waitForTimeout(400);
   assert.equal(await page.evaluate(() => images), held, '原圖對照期間仍在推論');
   await page.mouse.up();
+  assert.ok(await page.isVisible('#beauty-done') && await page.isVisible('#beauty-grid'));
   await page.waitForFunction(n => images > n, held);
   for (const effect of [...effects,'單眼補齊']) await setEffect(page,effect,'關');
+  assert.equal(await browLevel(),0);
   assert.ok(await page.isHidden('#compare'));
   assert.equal(await page.locator('#camera canvas').count(),0);
   assert.ok(await page.evaluate(() => document.querySelector('#preview').srcObject === log.stream &&
     log.stream.getTracks().every(t => t.readyState === 'live')));
   await page.context().close();
-  console.log('通過：六項強度、單眼補齊、設定還原、原圖對照、診斷與關閉釋放');
+  console.log('通過：七項強度、單眼補齊、設定還原、原圖對照、診斷與關閉釋放');
 }
 async function beautyInterruptions() {
   const assets = [], page = await openPage('beauty', assets);
@@ -769,11 +828,14 @@ async function beautyInterruptions() {
   const pending = page.waitForRequest('**/*.task');
   await choice(page,'淡').tap();
   await pending;
-  await page.tap('#settings');
+  assert.ok(await page.getByText('美顏載入中', { exact:true }).isVisible());
+  await checkBeautyMode(page);
+  await finishBeauty(page);
   assert.ok(await page.getByText('美顏載入中', { exact:true }).isVisible());
   await page.tap('#settings');
   await choice(page,'關').tap();
   release();
+  await finishBeauty(page);
   await recording(page,1);
   assert.ok(!assets.some(path => path.endsWith('worker.mjs')), '關閉後仍啟動推論');
   assert.equal(await page.locator('#camera canvas').count(), 0);
@@ -789,6 +851,7 @@ async function beautyInterruptions() {
   await page.evaluate(() => {
     HTMLCanvasElement.prototype.captureStream = () => { throw Error('capture'); };
   });
+  await finishBeauty(page);
   await page.tap('#rec');
   await page.locator('#beauty-status').filter({ hasText:/失敗.*原始/ }).waitFor();
   assert.ok(await page.isEnabled('#rec'));
@@ -1042,6 +1105,7 @@ try {
     await beautyRecording(height);
     await rawPathTests('missing', height);
   }
+  await beautyRecording(660,'眉毛');
   await beautySettings();
   await eyeCalibration();
   await beautyInterruptions();

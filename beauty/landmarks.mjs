@@ -162,15 +162,51 @@ export function inverseEye(p, eye, { size, open }) {
   };
 }
 
+// Two strips in source pixels, from the bridge outwards. Each row is
+// (upper.x, upper.y, lower.x, lower.y), with one extra row for the tip.
+function browGeometry(points) {
+  const bands = new Float32Array(2*10*4);
+  function strip(ids,base) {
+    let length = 0, x, y, dx, dy, segment;
+    for (let i=0;i<5;i++) {
+      const top = points[ids[5+i]], bottom = points[ids[4-i]];
+      const j = base+i*8;
+      bands[j] = top.x;
+      bands[j+1] = top.y;
+      bands[j+2] = bottom.x;
+      bands[j+3] = bottom.y;
+      const cx = (top.x+bottom.x)/2, cy = (top.y+bottom.y)/2;
+      if (i) {
+        dx = cx-x;
+        dy = cy-y;
+        segment = Math.hypot(dx,dy);
+        length += segment;
+      }
+      x = cx;
+      y = cy;
+    }
+    // Catmull-Rom midpoints soften the four bends without widening the head.
+    for (let i=0;i<4;i++) for (let k=0;k<4;k++) {
+      const j = base+i*8+k;
+      bands[j+4] = (9*(bands[j]+bands[j+8])-bands[i ? j-8 : j]-bands[i<3 ? j+16 : j+8])/16;
+    }
+    const scale = .14*length/Math.max(segment,1);
+    bands[base+36] = bands[base+38] = x+dx*scale;
+    bands[base+37] = bands[base+39] = y+dy*scale;
+    return length;
+  }
+  return { bands, right:strip(EYES.right.brow,0), left:strip(EYES.left.brow,40) };
+}
+
 export function createTracker(store = {}) {
   const matchEyes = createEyeMatch(store);
-  let points, filtered, eyes, lastWidth, lastHeight, motion = {};
+  let points, filtered, eyes, brows, lastWidth, lastHeight, motion = {};
   // Compare coordinates, not array identity. A detector may recycle its buffers.
   const xy = new Float64Array(478*2);
   function track(raw, width, height, options, now = performance.now(), fresh = true) {
     const { smooth, eye, split, match, side, cheek, folds, forehead, chin } = options;
     if (!raw?.length || options.compare) {
-      points = filtered = eyes = null;
+      points = filtered = eyes = brows = null;
       motion = {};
       matchEyes.update(match ? side : undefined,null,now,false);
       return null;
@@ -185,6 +221,7 @@ export function createTracker(store = {}) {
       if (resized) motion = {};
       filtered = stabilize(raw, resized ? null : filtered, width, height);
       points = extendForehead(filtered);
+      brows = null;
     }
     const scale = matchEyes.update(match ? side : undefined,eyes,now,fresh);
     function params(name) {
@@ -200,7 +237,9 @@ export function createTracker(store = {}) {
         open:fixed ? fixed.open : 1 + .30 * (manual ? control.open : 0) / 100,
       };
     }
-    return { points, smooth, cheek, folds, forehead, chin, left: params('left'), right: params('right') };
+    if (options.brow) brows ??= browGeometry(points);
+    return { points, smooth, cheek, folds, forehead, chin, brows:options.brow ? brows : null,
+      left: params('left'), right: params('right') };
   }
   track.recalibrate = matchEyes.reset;
   Object.defineProperty(track, 'calibration', { get:() => matchEyes.calibration });

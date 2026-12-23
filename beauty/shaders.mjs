@@ -129,9 +129,70 @@ void main() {
   color.rgb *= 1.+min(light,.05);
 }`;
 
-function pass(gl, fragment, samplers) {
+// One instance per brow. Sample the source in the vertex shader so the
+// number of camera reads is independent of the area covered by each strip.
+const browVertex = `#version 300 es
+precision highp float;
+uniform highp sampler2D camera;
+uniform vec2 resolution;
+uniform vec4 bands[20];
+uniform float amount;
+out vec2 coord;
+flat out vec3 ink;
+void main() {
+  int base = gl_InstanceID * 10;
+  int row = gl_VertexID / 2;
+  float side = gl_VertexID % 2 == 0 ? -1. : 1.;
+  // The last row stores the extended centre. Keep the outer pair's direction.
+  vec4 edges = bands[base+min(row,8)];
+  vec2 p = (edges.xy+edges.zw)*.5;
+  if (row == 9) p = mix(p,bands[base+9].xy,amount);
+  vec2 down = edges.zw-edges.xy;
+  // Keep the upper edge and the inner end in place. Grow over the lower hairs.
+  float extra = .32*smoothstep(0.,2.,float(row));
+  p += .5*extra*down;
+  if (row > 6) {
+    vec4 arch = bands[base+6], body = bands[base+4];
+    float width = mix(length(arch.zw-arch.xy),.38*length(body.zw-body.xy),
+                      smoothstep(6.,9.,float(row)));
+    down *= width/max(length(down),.001);
+  }
+  p += .5*side*(1.+extra)*down;
+  gl_Position = vec4((p/resolution*2.-1.)*vec2(1.,-1.),0.,1.);
+  coord = vec2(float(row),side);
+  float darkest = 2.;
+  // Both strips use the darkest of the same ten samples, even in uneven light.
+  for (int brow=0; brow<2; ++brow) {
+    for (int i=2; i<=6; ++i) {
+      vec4 band = bands[brow*10+i];
+      vec2 sampleAt = mix(band.xy,band.zw,i%2 == 0 ? .5 : .7);
+      vec3 rgb = textureLod(camera,sampleAt/resolution,0.).rgb;
+      float light = dot(rgb,vec3(.299,.587,.114));
+      if (light < darkest) {
+        darkest = light;
+        ink = rgb;
+      }
+    }
+  }
+}`;
+
+const browFragment = `#version 300 es
+precision highp float;
+uniform float amount;
+in vec2 coord;
+flat in vec3 ink;
+out vec4 color;
+void main() {
+  // Even coverage across the middle 66%, feathering only the outer 17% per side.
+  float cover = (1.-smoothstep(.66,1.,abs(coord.y)))*smoothstep(0.,1.7,coord.x)
+              * (1.-smoothstep(7.45,9.,coord.x));
+  float opacity = .36*amount;
+  color = vec4(mix(vec3(1.),ink,cover*opacity),1.);
+}`;
+
+function pass(gl, fragment, samplers, vertexSource = vertex) {
   const program = gl.createProgram();
-  for (const [type, code] of [[gl.VERTEX_SHADER,vertex], [gl.FRAGMENT_SHADER,fragment]]) {
+  for (const [type, code] of [[gl.VERTEX_SHADER,vertexSource], [gl.FRAGMENT_SHADER,fragment]]) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, code);
     gl.compileShader(shader);
@@ -184,6 +245,7 @@ export function createRenderer(gl, stats) {
   const reduce = pass(gl, reduceFragment, { camera:0 });
   const soften = pass(gl, softenFragment, { reduced:2 });
   const final = pass(gl, finalFragment, { camera:0, mask:1, softened:3 });
+  let browPass, lastBrows;
   const timer = gpuTimer(gl, stats);
   const target = gl.TEXTURE_2D;
   const textures = [0,1,2,3].map(index => {
@@ -221,7 +283,7 @@ export function createRenderer(gl, stats) {
     stats.maskSize = c.width+'×'+c.height;
   }
 
-  function draw(video, face) {
+  function draw(video, face, brows, browStrength) {
     const width = video.videoWidth, height = video.videoHeight;
     if (gl.canvas.width !== width || gl.canvas.height !== height) {
       gl.canvas.width = width;
@@ -302,6 +364,22 @@ export function createRenderer(gl, stats) {
         }
       }
       gl.drawArrays(gl.TRIANGLES,0,3);
+      if (brows) {
+        browPass ??= pass(gl,browFragment,{camera:0},browVertex);
+        const { program, uniforms } = browPass;
+        gl.useProgram(program);
+        if (lastBrows !== brows) {
+          gl.uniform4fv(uniforms['bands[0]'],brows.bands);
+          gl.uniform2f(uniforms.resolution,width,height);
+          lastBrows = brows;
+        }
+        gl.uniform1f(uniforms.amount,browStrength/100);
+        // Multiply into the existing framebuffer, preserving its detail and alpha.
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.DST_COLOR,gl.ZERO,gl.ZERO,gl.ONE);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,20,2);
+        gl.disable(gl.BLEND);
+      }
     } finally {
       if (sampling) timer.end();
     }
@@ -311,6 +389,7 @@ export function createRenderer(gl, stats) {
     buffers.forEach(buffer => gl.deleteFramebuffer(buffer));
     textures.forEach(tex => gl.deleteTexture(tex));
     gl.useProgram(null);
+    if (browPass) gl.deleteProgram(browPass.program);
     for (const {program} of [reduce,soften,final]) gl.deleteProgram(program);
   } };
 }

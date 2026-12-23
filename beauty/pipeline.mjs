@@ -4,7 +4,7 @@ import { loadInference } from './inference.mjs';
 
 function needsFace(s) {
   if (s.compare) return false;
-  return s.showPoints || s.smooth || s.cheek || s.folds || s.forehead || s.chin || s.match || (s.split
+  return s.showPoints || s.smooth || s.brow || s.cheek || s.folds || s.forehead || s.chin || s.match || (s.split
     ? s.left.size || s.right.size || s.left.open || s.right.open : s.eye);
 }
 
@@ -75,9 +75,10 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     const active = face && (face.smooth || face.cheek || face.folds || face.forehead || face.chin ||
       face.left.size !== 1 || face.right.size !== 1 ||
       face.left.open !== 1 || face.right.open !== 1);
-    renderer.draw(video, active ? face : null);
+    // Brows alone need only the original camera image under the strips.
+    renderer.draw(video, active ? face : null, face?.brows, settings.brow);
     d.hasFace = !!face;
-    d.effects = active ? face : null;
+    d.effects = active || face?.brows ? face : null;
     if (face) d.right = face.right;
     const visiblePoints = settings.showPoints ? face?.points : undefined;
     if (visiblePoints !== overlayPoints) {

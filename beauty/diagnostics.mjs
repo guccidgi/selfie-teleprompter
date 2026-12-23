@@ -39,12 +39,17 @@ export function createDiagnostics(video, settings = {}) {
     },
     summary() {
       const age = ((performance.now()-(d.lastDraw || created))/1000).toFixed(1)+'s';
+      const brows = d.effects?.brows;
       return [d.mode+' '+d.delegate, d.hasFace ? '臉 有' : '臉 無', '繪 '+d.recentDraw.toFixed(1)+' ms',
         '畫'+d.frames+' 推'+d.detections+' ×'+d.stride,
+        settings.brow && '眉毛 '+settings.brow,
+        brows && '左 '+brows.left.toFixed(1)+' / 右 '+brows.right.toFixed(1)+' px',
         (d.lastDraw ? '距上格 ' : '等待 ')+age, fallbacks.length ? '備援' : '', d.lastError !== '無' ? '⚠' : ''].filter(Boolean).join(' · ');
     },
     renderFields() {
       return {
+        '右眉長度 (px)':d.effects?.brows?.right.toFixed(1) ?? '尚無',
+        '左眉長度 (px)':d.effects?.brows?.left.toFixed(1) ?? '尚無',
         '繪製路徑':d.path, '遮罩尺寸':d.maskSize, '遮罩上傳次數':d.maskUploads,
         'GPU 繪製時間 (ms)':d.gpuMs == null ? '未提供' : d.gpuMs.toFixed(2),
       };
@@ -77,7 +82,7 @@ export function createDiagnostics(video, settings = {}) {
         '找到臉次數':d.found, '空結果次數':d.empty, '最近一次特徵點數':d.pointCount,
         '右眼中心 (px)':d.right ? d.right.x.toFixed(1)+', '+d.right.y.toFixed(1) : '尚無',
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
-        '美膚':settings.smooth, '眼睛':settings.eye,
+        '美膚':settings.smooth, '眼睛':settings.eye, '眉毛':settings.brow ?? 0,
         '單眼補齊':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
         ...d.eyeFields(),
         '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,

@@ -25,7 +25,7 @@ window.__beauty = {
 };
 
 const sliders = {
-  smooth:'美膚', eye:'眼睛大小', cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴',
+  smooth:'美膚', eye:'眼睛大小', brow:'眉毛', cheek:'蘋果肌', folds:'法令紋', forehead:'抬頭紋', chin:'下巴',
   'eye-left':'左眼大小', 'open-left':'左眼睜開程度',
   'eye-right':'右眼大小', 'open-right':'右眼睜開程度',
 };
@@ -56,7 +56,7 @@ function update() {
   const pair = side => ({ size:$('eye-'+side).valueAsNumber, open:$('open-'+side).valueAsNumber });
   Object.assign(settings, {
     smooth:$('smooth').valueAsNumber, eye:$('eye').valueAsNumber, split, match,
-    cheek:$('cheek').valueAsNumber, folds:$('folds').valueAsNumber,
+    brow:$('brow').valueAsNumber, cheek:$('cheek').valueAsNumber, folds:$('folds').valueAsNumber,
     forehead:$('forehead').valueAsNumber, chin:$('chin').valueAsNumber,
     side:$('eye-match-side').value, left:pair('left'), right:pair('right'),
     showPoints:$('show-landmarks').checked,
