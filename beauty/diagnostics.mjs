@@ -49,6 +49,22 @@ export function createDiagnostics(video, settings = {}) {
         'GPU 繪製時間 (ms)':d.gpuMs == null ? '未提供' : d.gpuMs.toFixed(2),
       };
     },
+    eyeFields() {
+      const c = settings.match && d.calibration?.side === settings.side && d.calibration;
+      const locked = c?.state === 'locked';
+      const last = c?.lastSample;
+      const ratio = n => Number.isFinite(n) ? n.toFixed(3) : '—';
+      return {
+        '校正狀態':!settings.match ? '關' : locked ? '已校正' : c?.state === 'empty' ? '無有效樣本' : '校正中',
+        '固定 size':locked ? c.size.toFixed(3) : '—', '固定 open':locked ? c.open.toFixed(3) : '—',
+        '校正樣本數':c?.count ?? 0,
+        '基準睜開比':ratio(c?.baseline),
+        '兩眼寬度比（被補眼／基準眼）':ratio(last?.widthRatio),
+        '被補眼睜開比':ratio(last?.targetOpen), '另一眼睜開比':ratio(last?.referenceOpen),
+        '最近一筆是否接受':!last ? '—' : last.reason ? '否' : '是',
+        '被拒原因':last?.reason || '—',
+      };
+    },
     fields() {
       return {
         '測試頁版本':version, '迴圈模式':d.mode, 'rVFC 回呼數':d.callbacks,
@@ -63,6 +79,7 @@ export function createDiagnostics(video, settings = {}) {
         '右眼寬度 (px)':d.right ? d.right.width.toFixed(1) : '尚無',
         '美膚':settings.smooth, '眼睛':settings.eye,
         '單眼補齊':settings.match ? (settings.side === 'left' ? '補左眼' : '補右眼') : '關',
+        ...d.eyeFields(),
         '蘋果肌':settings.cheek, '法令紋':settings.folds, '抬頭紋':settings.forehead, '下巴':settings.chin,
         '生效美膚':d.effects?.smooth ?? 0, activeEffects:!!d.effects,
         '左眼倍率':(d.effects?.left.size ?? 1).toFixed(3), '右眼倍率':(d.effects?.right.size ?? 1).toFixed(3),

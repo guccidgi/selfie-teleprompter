@@ -50,7 +50,8 @@ async function openPage(mode = 'share', assets = []) {
     return route.abort();
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(10000);
+  // First WebGL frames can block touch dispatch on Chromium's software GPU.
+  page.setDefaultTimeout(['beauty','debug'].includes(mode) ? 30000 : 10000);
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => {
     if (mode === 'missing' && m.location().url.endsWith('.task') && m.text().includes('404')) return;
@@ -172,16 +173,28 @@ async function measure(page, rate, count) {
 
 async function recording(page, seconds, raw = true) {
   const initial = await offset(page);
+  // Snapshot each number while it is displayed, before slow browser round trips
+  // can cross from countdown into a moving recording.
+  await page.evaluate(() => {
+    const counter = document.querySelector('#countdown');
+    log.countdown = [];
+    const observer = new MutationObserver(() => {
+      if (counter.hidden) return observer.disconnect();
+      log.countdown.push({
+        number: Number(counter.innerText),
+        visible: !!counter.getClientRects().length,
+        controlsHidden: ['next','settings','to-script'].every(id => !document.getElementById(id).getClientRects().length),
+        started: !!log.slice,
+        offset: -new DOMMatrix(getComputedStyle(document.querySelector('#copy')).transform).m42 || 0,
+      });
+    });
+    observer.observe(counter, { childList:true, attributes:true, attributeFilter:['hidden'] });
+  });
   await page.tap('#rec');
-  for (let n = seconds; n; n--) {
-    await page.locator('#countdown').filter({ hasText: new RegExp('^' + n + '$') }).waitFor();
-    assert.ok(await page.isHidden('#next'));
-    assert.ok(await page.isHidden('#settings'));
-    assert.ok(await page.isHidden('#to-script'));
-    assert.equal(await page.evaluate(() => !!log.slice), false);
-    assert.equal(await offset(page), initial);
-  }
   await page.waitForFunction(() => log.recorder?.state === 'recording');
+  assert.deepEqual(await page.evaluate(() => log.countdown), Array.from({length:seconds},(_,i) => ({
+    number:seconds-i, visible:true, controlsHidden:true, started:false, offset:initial,
+  })));
   assert.ok(await page.isHidden('#to-script'));
   assert.ok(await page.isHidden('#next'));
   assert.ok(await page.isHidden('#settings'));
@@ -522,7 +535,7 @@ async function beautyRecording(height) {
   await setEffect(page,'單眼補齊','補左眼');
   await setEffect(page,'美膚','關');
   await choice(page,'單眼補齊').tap();
-  assert.match(await page.innerText('#beauty-caption'), /本人.*\n另一隻眼不會動/);
+  assert.match(await page.innerText('#beauty-caption'), /左右以本人為準\s*另一隻眼不會動/);
   await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
   await layoutCheck(page, beautyLayout);
   await setEffect(page,'美膚','淡');
@@ -561,6 +574,100 @@ async function beautyRecording(height) {
   await page.context().close();
   console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', height);
 }
+
+async function eyeCalibration() {
+  const page = await openPage('debug');
+  await page.evaluate(() => localStorage.setItem('tp.eyeMatch',
+    JSON.stringify({right:{size:1.1,open:1.2,count:20}})));
+  // Return synthetic coordinates at camera speed, independent of software GPU startup.
+  // The other recording tests use the real worker and model.
+  await page.addInitScript(() => {
+    window.Worker = class {
+      postMessage({image,delegate}) {
+        if (!image) return this.onmessage({data:{delegate}});
+        image.close();
+        if (!window.widths) return this.onmessage({data:{points:null}});
+        const { videoWidth:w, videoHeight:h } = document.querySelector('#preview');
+        const points = Array.from({length:478}, () => ({x:.5,y:.5}));
+        function eye([a,b,u,d],x,width) {
+          points[a] = { x:x-width/2/w, y:.4 };
+          points[b] = { x:x+width/2/w, y:.4 };
+          points[u] = { x, y:.4-12/h };
+          points[d] = { x, y:.4+12/h };
+        }
+        eye([33,133,159,145],.35,widths[0]);
+        eye([362,263,386,374],.65,widths[1]);
+        this.onmessage({data:{points}});
+      }
+      terminate() {}
+    };
+  });
+  await page.reload();
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('tp.eyeMatch')));
+  const measuring = page.getByText('看鏡頭 2 秒，正在量兩眼大小', { exact:true });
+  const done = page.getByText('已校正', { exact:true });
+  const retry = choice(page,'重新校正');
+  await camera(page);
+  await openBeauty(page);
+  await choice(page,'單眼補齊').tap();
+  assert.ok(await retry.isHidden());
+  await page.evaluate(() => window.widths=[80,100]);
+  await choice(page,'補右眼').tap();
+  await measuring.waitFor();
+  await done.waitFor();
+  const {right} = await saved();
+  assert.ok(Math.abs(right.size-1.25)<.001 && right.open===1 && right.count>=12);
+  assert.ok(Math.abs(right.baseline-.30)<.001);
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
+    await layoutCheck(page,beautyLayout);
+    assert.ok(await retry.isVisible());
+    assert.ok(await page.locator('#drawer').evaluate(el => el.scrollHeight<=el.clientHeight));
+  }
+  await done.waitFor({state:'hidden',timeout:3000});
+  await page.reload();
+  await camera(page);
+  await page.tap('#copy-diagnostics');
+  const text = await page.evaluate(() => log.clipboard);
+  assert.match(text,/校正狀態: 已校正/);
+  assert.match(text,/固定 size: 1\.250/);
+  assert.match(text,/固定 open: 1\.000/);
+  assert.match(text,/基準睜開比: 0\.300/);
+  assert.ok(text.includes('校正樣本數: '+right.count));
+  assert.ok(await measuring.isHidden());
+  await openBeauty(page);
+  await choice(page,'單眼補齊').tap();
+  await page.evaluate(() => window.widths=[100,80]);
+  await choice(page,'補左眼').tap();
+  await measuring.waitFor();
+  await page.tap('#settings');
+  await done.waitFor();
+  const both = await saved();
+  assert.deepEqual(both.right,right);
+  assert.ok(Math.abs(both.left.size-1.25)<.001);
+  await page.tap('#settings');
+  await choice(page,'補右眼').tap();
+  await page.evaluate(() => window.widths=[90,100]);
+  await retry.tap();
+  await measuring.waitFor();
+  await done.waitFor();
+  const updated = await saved();
+  assert.ok(Math.abs(updated.right.size-100/90)<.001);
+  assert.ok(Math.abs(updated.right.baseline-24/90)<.001);
+  assert.deepEqual(updated.left,both.left);
+  await page.evaluate(() => window.widths=null);
+  await retry.tap();
+  await measuring.waitFor();
+  await page.getByText(/未能校正/).waitFor({timeout:8500});
+  assert.ok(!(await saved()).right);
+  assert.deepEqual((await saved()).left,both.left);
+  await choice(page,'關').tap();
+  assert.ok(await retry.isHidden() && await page.isHidden('#eye-notice'));
+  await page.context().close();
+  console.log('通過：校正提示、兩側分存、重新載入、手動重測、無有效樣本與兩種面板高度');
+}
+
 
 async function beautySettings() {
   const page = await openPage('debug');
@@ -900,6 +1007,7 @@ try {
     await rawPathTests('missing', height);
   }
   await beautySettings();
+  await eyeCalibration();
   await beautyInterruptions();
   await queueTests();
   for (const height of [660, 874]) await mobileTests(height);

@@ -236,7 +236,7 @@ export function createRenderer(gl, stats) {
     const filter = strength || folds || forehead;
     if (face && (face.cheek || face.chin || filter) && face.points !== geometryPoints) {
       geometryPoints = face.points;
-      geometry = shapeGeometry(face.points,face.right,face.left);
+      geometry = shapeGeometry(face.points);
     }
     if (filter) {
       if (!mask) allocate(width,height);

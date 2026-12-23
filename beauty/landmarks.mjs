@@ -48,34 +48,105 @@ function extendForehead(points) {
   return extended;
 }
 
-function measure(points, { corners, lids }) {
+function measure(points, { corners, lids }, w=1, h=1) {
   const [a,b] = corners.map(i => points[i]);
   const [top,bottom] = lids.map(i => points[i]);
-  const width = Math.hypot(b.x-a.x, b.y-a.y);
-  const height = Math.hypot(top.x-bottom.x, top.y-bottom.y);
+  const width = Math.hypot(b.x*w-a.x*w, b.y*h-a.y*h);
+  const height = Math.hypot(top.x*w-bottom.x*w, top.y*h-bottom.y*h);
   return {
-    x: (a.x+b.x) / 2, y: (top.y+bottom.y) / 2,
+    x: (a.x+b.x)*w / 2, y: (top.y+bottom.y)*h / 2,
     width, ratio: width ? height / width : 0, radius: width,
   };
 }
 
-const unit = { size: 1, open: 1 };
-export function matchEyes(points, side, previous) {
-  const result = { left: unit, right: unit };
-  const target = measure(points, EYES[side]);
-  const other = measure(points, EYES[side === 'left' ? 'right' : 'left']);
-  if (!target.width || !other.width || Math.max(target.ratio, other.ratio) < .09) {
-    return previous ?? result;
+const minTargetOpen = .02;
+function sampleEyes(eyes, side) {
+  const target = eyes[side], other = eyes[side === 'left' ? 'right' : 'left'];
+  const widthRatio = target.width / other.width;
+  let reason = '';
+  if (!Number.isFinite(other.ratio) || other.ratio <= .09) reason = '基準眼閉合';
+  else if (!(target.width > 0) || !Number.isFinite(target.ratio) || target.ratio <= minTargetOpen) reason = '被補眼量不到';
+  else if (widthRatio < .5 || widthRatio > 2) reason = '寬度比超出範圍';
+  return { widthRatio, targetOpen:target.ratio, referenceOpen:other.ratio, reason };
+}
+
+function median(values) {
+  values.sort((a,b) => a-b);
+  const mid = Math.floor(values.length/2);
+  return values.length%2 ? values[mid] : (values[mid-1]+values[mid])/2;
+}
+const medianScale = values => Math.min(1.4, Math.max(1,median(values)));
+
+// Keep calibration independent of face visibility and the transient blink ramp.
+function createEyeMatch({load, save}) {
+  let state, start, samples, appliedOpen;
+  function reset(side) {
+    state = null;
+    samples = [];
+    appliedOpen = undefined;
+    if (side) save?.(side,null);
   }
-  const compensate = (key, ratio) => {
-    const value = Math.min(1.4, Math.max(1, ratio));
-    return previous ? ema(previous[side][key], value, .28) : value;
-  };
-  result[side] = {
-    size: compensate('size', other.width / target.width),
-    open: compensate('open', other.ratio / Math.max(.001, target.ratio)),
-  };
-  return result;
+  function update(side, eyes, now, fresh) {
+    if (!side) {
+      if (state) reset();
+      return;
+    }
+    if (state?.side !== side) {
+      reset();
+      const saved = load?.(side);
+      start = now;
+      // Older records lack the target eye's natural opening. Measure it once.
+      state = Number.isFinite(saved?.baseline) && saved.baseline > minTargetOpen ?
+        { side, ...saved, state:'locked' } :
+        { side, size:1, open:1, count:0, state:'measuring' };
+    }
+    if (state.state === 'measuring') {
+      const elapsed = now-start;
+      if (fresh && eyes && elapsed <= 6000) {
+        const sample = sampleEyes(eyes,side);
+        state.lastSample = sample;
+        if (!sample.reason) state.count = samples.push(sample);
+      }
+      if (elapsed >= 6000 || (elapsed >= 1500 && state.count >= 12)) {
+        if (!state.count) state.state = 'empty';
+        else {
+          const fixed = {
+            count:state.count,
+            size:medianScale(samples.map(s => 1/s.widthRatio)),
+            open:medianScale(samples.map(s => s.referenceOpen/s.targetOpen)),
+            baseline:median(samples.map(s => s.targetOpen)),
+          };
+          state = { ...state, ...fixed, state:'locked', finished:now };
+          save?.(side,fixed);
+        }
+        samples = [];
+      }
+    }
+    if (!eyes || state.state !== 'locked') return;
+    const goal = eyes[side].ratio < state.baseline * .45 ? 1 : state.open;
+    appliedOpen ??= goal;
+    appliedOpen = Math.max(appliedOpen-.1, Math.min(appliedOpen+.1,goal));
+    return { size:state.size, open:appliedOpen };
+  }
+  return { update, reset, get calibration() { return state; } };
+}
+
+// Smooth only the eye warp. Signed steps cancel out in jitter, while sustained
+// motion in one direction makes |velocity| approach speed at any eye scale.
+function smoothEye(last, eye) {
+  const next = {};
+  for (const key of ['x','y','radius']) {
+    const value = eye[key], prev = last?.[key];
+    const step = value - (prev?.raw ?? value);
+    const velocity = ema(prev?.velocity ?? 0,step,.18);
+    const speed = ema(prev?.speed ?? 0,Math.abs(step),.18);
+    const direction = speed ? Math.abs(velocity)/speed : 0;
+    const delta = value - (prev?.filtered ?? value);
+    // Follow large jumps immediately, including abrupt changes in direction.
+    const alpha = Math.min(1, .09 + Math.max(0,(direction-.25)*1.4,(Math.abs(delta)-3.5)*.25));
+    next[key] = { raw:value, velocity, speed, filtered:value - (1-alpha)*delta };
+  }
+  return next;
 }
 
 // CPU reference for the shader's inverse mapping. Keep full scale over the lids.
@@ -91,14 +162,17 @@ export function inverseEye(p, eye, { size, open }) {
   };
 }
 
-export function createTracker() {
-  let points, filtered, lastSide, previous, lastWidth, lastHeight;
+export function createTracker(store = {}) {
+  const matchEyes = createEyeMatch(store);
+  let points, filtered, eyes, lastWidth, lastHeight, motion = {};
   // Compare coordinates, not array identity. A detector may recycle its buffers.
   const xy = new Float64Array(478*2);
-  return (raw, width, height, options) => {
+  function track(raw, width, height, options, now = performance.now(), fresh = true) {
     const { smooth, eye, split, match, side, cheek, folds, forehead, chin } = options;
     if (!raw?.length || options.compare) {
-      points = filtered = previous = null;
+      points = filtered = eyes = null;
+      motion = {};
+      matchEyes.update(match ? side : undefined,null,now,false);
       return null;
     }
     const resized = width !== lastWidth || height !== lastHeight;
@@ -107,25 +181,30 @@ export function createTracker() {
       raw.forEach((p,i) => { xy[2*i] = p.x; xy[2*i+1] = p.y; });
       lastWidth = width;
       lastHeight = height;
+      eyes = { left:measure(raw,EYES.left,width,height), right:measure(raw,EYES.right,width,height) };
+      if (resized) motion = {};
       filtered = stabilize(raw, resized ? null : filtered, width, height);
       points = extendForehead(filtered);
     }
-    if (lastSide !== side || !match) previous = null;
-    lastSide = side;
-    const scales = match && matchEyes(points, side, previous);
-    if (match) previous = scales;
+    const scale = matchEyes.update(match ? side : undefined,eyes,now,fresh);
     function params(name) {
       const control = options[name];
       const manual = split && !match;
       const size = 1 + .25 * (manual ? control.size : eye) / 100;
+      const fixed = name === side && scale;
+      if (!motion[name] || fresh) motion[name] = smoothEye(motion[name],eyes[name]);
+      const {x,y,radius} = motion[name];
       return {
-        ...measure(points, EYES[name]),
-        size:match ? Math.min(1.4,scales[name].size * size) : size,
-        open:match ? scales[name].open : 1 + .30 * (manual ? control.open : 0) / 100,
+        ...measure(points,EYES[name]), x:x.filtered, y:y.filtered, radius:radius.filtered,
+        size:fixed ? Math.min(1.4,fixed.size * size) : size,
+        open:fixed ? fixed.open : 1 + .30 * (manual ? control.open : 0) / 100,
       };
     }
     return { points, smooth, cheek, folds, forehead, chin, left: params('left'), right: params('right') };
-  };
+  }
+  track.recalibrate = matchEyes.reset;
+  Object.defineProperty(track, 'calibration', { get:() => matchEyes.calibration });
+  return track;
 }
 
 // This transparent layer shares the preview's CSS mirror, never its captureStream.
@@ -165,7 +244,8 @@ function axis(a,b) {
   return {x:(b.x-a.x)/width, y:(b.y-a.y)/width, width};
 }
 
-export function shapeGeometry(p, right, left) {
+export function shapeGeometry(p) {
+  const right = measure(p,EYES.right), left = measure(p,EYES.left);
   const {x,y,width} = axis(p[234],p[454]);
   function cheek(eye, lid, mouth, edge, sign) {
     const outward = sign * distance(eye,p[edge]) * .23;

@@ -1,5 +1,5 @@
 import { createPreview, bindCompare, diagnosticText as lines } from './preview.mjs';
-import { EYES, ema, matchEyes, inverseEye } from './landmarks.mjs';
+import { EYES, ema, inverseEye } from './landmarks.mjs';
 import { version } from './diagnostics.mjs';
 
 const $ = id => document.getElementById(id);
@@ -16,7 +16,7 @@ window.addEventListener('error', event => diagnostics?.error(event.error || Erro
 window.addEventListener('unhandledrejection', event => diagnostics?.error(event.reason));
 // 僅供這張測試頁的自動化測試使用。傳入 null 可恢復模型輸出。
 window.__beauty = {
-  EYES, ema, matchEyes, inverseEye,
+  EYES, ema, inverseEye,
   setLandmarkOverride(fn) { settings.override = fn; },
   setDetectOverride(fn) { settings.detectOverride = fn; },
   setDetectDelay(ms) { settings.test.delay = ms; },
@@ -116,6 +116,7 @@ function showPanel(open) {
   updateScrollHint();
 }
 $('toggle').onclick = () => showPanel(wrap.hidden);
+$('recalibrate').onclick = () => pipeline.recalibrate();
 function original(pressed) {
   settings.compare = pressed;
   compare.setAttribute('aria-pressed', pressed);
@@ -139,6 +140,8 @@ function close() {
   capture?.getTracks().forEach(t => t.stop());
   pipeline?.close();
   pipeline = stats = capture = recorder = null;
+  $('eye-notice').textContent = '';
+  $('eye-notice').hidden = true;
   original(false);
   record.disabled = true;
   $('close').disabled = false;
@@ -236,7 +239,7 @@ $('start').onclick = async () => {
     if (!d.lost) d.error(Error(message));
   }
   const { pipeline:current, diagnostics:d } = createPreview({
-    video, canvas, overlay:$('landmarks'), settings, onReady, onFrame, onInference, onError,
+    video, canvas, overlay:$('landmarks'), eyeNotice:$('eye-notice'), settings, onReady, onFrame, onInference, onError,
   });
   pipeline = current;
   diagnostics = d;
@@ -256,6 +259,7 @@ function reportFields(blob, elapsed) {
     '處理格數':frames, '最慢一格 (ms)':max.toFixed(2),
     '推論平均 (ms)':(infer/Math.max(stats.detections,1)).toFixed(2), '繪製平均 (ms)':mean(draw),
     ...diagnostics.renderFields(),
+    ...diagnostics.eyeFields(),
     '超過 40 ms 格數':slow, '超過 40 ms 比例':mean(100*slow)+'%',
     '相鄰格間隔超過 40 ms 次數':gaps,
     '沒偵測到臉的格數':missing,

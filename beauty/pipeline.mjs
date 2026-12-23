@@ -8,10 +8,11 @@ function needsFace(s) {
     ? s.left.size || s.right.size || s.left.open || s.right.open : s.eye);
 }
 
-export function createPipeline({ video, canvas, overlay, settings, diagnostics:d, onReady, onFrame, onInference, onError }) {
+export function createPipeline({ video, canvas, overlay, settings, diagnostics:d, eyeStore, onReady, onFrame, onInference, onError }) {
   let stream, renderer, model, videoId, frameId, watchdog, stopped = false, lost = false;
   let borrowed = false, loading;
-  const track = createTracker();
+  const track = createTracker(eyeStore);
+  let fresh = false;
   let lastFrame, lastTime = -1, lastDetection = -Infinity, busy = false, failed = false, latest;
   let graceUntil = 0, generation = 0, overlayPoints;
   async function infer() {
@@ -37,6 +38,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
       latest = settings.detectOverride ? settings.detectOverride(combo) :
         settings.override ? settings.override() : result;
       d.result(latest);
+      fresh = true;
       // A working detector can lose sight of the user without being broken.
       // Ignore empty frames captured while the camera was resuming.
       if (latest?.length) d.emptyStreak = 0;
@@ -66,7 +68,10 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     }
     // 僅供測試注入合成座標。正常預覽直接使用最近完成的一次推論。
     const raw = enabled && settings.override ? settings.override() : latest;
-    const face = track(raw, video.videoWidth, video.videoHeight, settings);
+    // A single detection can be reused across many draws. Count it just once.
+    const face = model && track(raw, video.videoWidth, video.videoHeight, settings, start, fresh);
+    fresh = false;
+    d.calibration = track.calibration;
     const active = face && (face.smooth || face.cheek || face.folds || face.forehead || face.chin ||
       face.left.size !== 1 || face.right.size !== 1 ||
       face.left.open !== 1 || face.right.open !== 1);
@@ -247,6 +252,9 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
   }
   return {
     start, close,
+    recalibrate() {
+      if (settings.match) track.recalibrate(settings.side);
+    },
     get model() { return model; },
     get camera() { return stream.getVideoTracks()[0].getSettings(); },
     capture() {

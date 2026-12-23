@@ -137,7 +137,7 @@ textarea::placeholder { color: #939fa8 }
   width: fit-content; max-width: 100%; padding: 3px 9px; border-radius: 12px; background: #090d12cf;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px;
 }
-#beauty-status {
+#beauty-status, #eye-notice {
   width: fit-content; padding-inline: 5px; background: #15120def; color: #ffe1a8;
   font-size: 12px; line-height: 20px; border-radius: 6px;
 }
@@ -158,7 +158,12 @@ textarea::placeholder { color: #939fa8 }
 #beauty-panel.comparing :is(#beauty-grid button, #beauty-levels):not(#compare) { visibility: hidden }
 #beauty-levels { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 4px; margin-top: 5px }
 #beauty-caption { text-align: center; align-self: center; font-size: 15px; font-weight: 600 }
-#beauty-caption small { display: block; color: #cad3da; font-size: 12px }
+#beauty-levels.pair { grid-template-columns: repeat(3,1fr) }
+#beauty-levels.pair:has(#recalibrate:not([hidden])) { grid-template-columns: repeat(4,1fr) }
+#beauty-levels.pair #beauty-caption {
+  grid-column: 1 / -1; grid-row: 2; color: #cad3da; font-size: 13px; font-weight: 400;
+}
+#beauty-panel #recalibrate { color: var(--mint); background: #183d34 }
 #beauty-levels button[aria-pressed=true], #drawer [aria-selected=true] { color: #09241e; background: var(--mint) }
 #diagnostics { font-size: 12px; overflow-wrap: anywhere; flex: 1 }
 #copy-diagnostics { flex: none; font-size: 14px }
@@ -307,6 +312,7 @@ dialog button { flex: 1 }
   <p id="error" role="alert" hidden></p>
   <div id="camera-notices">
     <div id="progress" hidden></div>
+    <div id="eye-notice" role="status" hidden></div>
     <div id="beauty-status" role="status" hidden><span id="beauty-lock" hidden>停止錄影後才能開關美顏</span><span id="beauty-message"></span></div>
   </div>
   <div id="hint" hidden></div>
@@ -337,6 +343,7 @@ dialog button { flex: 1 }
         <div id="beauty-levels" role="group" aria-labelledby="beauty-caption">
           <div id="beauty-caption"></div>
           <button>關</button><button>淡</button><button>濃</button>
+          <button id="recalibrate" hidden>重新校正</button>
         </div>
       </section>
     </div>
@@ -775,7 +782,8 @@ function beautyStatus() {
   $('beauty-message').textContent = message;
   $('beauty-status').hidden = !locked && !message;
 }
-const levelButtons = Array.from($('beauty-levels').querySelectorAll('button'));
+const levelButtons = Array.from($('beauty-levels').querySelectorAll('button:not(#recalibrate)'));
+$('recalibrate').onclick = () => beautyRun?.pipeline?.recalibrate();
 function renderBeauty() {
   $('beauty-tab').classList.toggle('enabled', hasBeauty());
   $('rec').disabled = phase !== 'recording' && (phase !== 'ready' || !!beautyRun?.loading || !!beautyRun?.interrupted);
@@ -785,12 +793,12 @@ function renderBeauty() {
     effectButtons[key].classList.toggle('enabled', !!levels[key]);
   }
   const pair = feature === 'match';
-  $('beauty-caption').textContent = pair ? '左右以本人為準' : beautyLevels[feature][0];
-  if (pair) {
-    const note = document.createElement('small');
-    note.textContent = '另一隻眼不會動';
-    $('beauty-caption').append(note);
-  }
+  $('beauty-levels').classList.toggle('pair',pair);
+  $('beauty-caption').textContent = pair ? '左右以本人為準　另一隻眼不會動' : beautyLevels[feature][0];
+  $('recalibrate').hidden = !pair || !effects.match;
+  $('recalibrate').disabled = phase !== 'ready' || !!beautyRun?.loading;
+  if (beautyPanel.hidden || pair) $('camera-notices').append($('beauty-status'));
+  else beautyPanel.prepend($('beauty-status'));
   const labels = pair ? ['關','補左眼','補右眼'] : ['關','淡','濃'];
   levelButtons.forEach((button,i) => {
     button.textContent = labels[i];
@@ -809,6 +817,8 @@ function showOriginal(held) {
 function closeBeauty() {
   const run = beautyRun;
   beautyRun = null;
+  $('eye-notice').textContent = '';
+  $('eye-notice').hidden = true;
   if (run) {
     clearInterval(run.timer);
     $('copy-diagnostics').onclick = null;
@@ -838,7 +848,7 @@ async function loadBeauty() {
     const canvas = run.canvas = document.createElement('canvas');
     canvas.id = 'beauty-view';
     const { pipeline, diagnostics } = createPreview({
-      video:preview, canvas, settings:effects,
+      video:preview, canvas, settings:effects, eyeNotice:$('eye-notice'),
       onFrame(start, end, face, since) {
         if (beautyRun !== run) return;
         if (run.loading) {
@@ -1132,8 +1142,6 @@ function drawer(open) {
   $('beauty-tab').setAttribute('aria-selected', beauty);
   $('prompt-panel').hidden = beauty;
   beautyPanel.hidden = !open || !beauty;
-  if (beautyPanel.hidden) $('camera-notices').append($('beauty-status'));
-  else beautyPanel.prepend($('beauty-status'));
   if (open) hideHint();
   renderBeauty();
 }

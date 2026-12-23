@@ -51,6 +51,7 @@ html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #diagnostic-text { padding:12px; background:#11161bf5; border-radius:12px; white-space:pre-wrap;
   overflow-wrap:anywhere; overflow:auto; max-height:42dvh; -webkit-user-select:text; user-select:text }
 #camera-error { background:#090d12d9; color:#ffd29c }
+#eye-notice { background:#090d12ed; color:#ffd29c; text-align:center; font-size:13px; line-height:16px; border-radius:10px }
 #fps { color:var(--mint) }
 #dock { --foot:max(12px,var(--bottom)); --actions:calc(74px + var(--foot));
   position:absolute; inset:auto 0 0; -webkit-user-select:none; user-select:none }
@@ -144,6 +145,7 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
     <div class="row"><span id="fps">– fps</span><span id="status">鏡像預覽</span>
       <button id="copy-diagnostics">複製診斷</button><button id="close">關閉相機</button></div>
     <p id="diagnostics"></p>
+    <p id="eye-notice" role="status" hidden></p>
     <p id="camera-error" role="alert"></p>
     <pre id="diagnostic-text" hidden></pre>
   </div>
@@ -165,9 +167,10 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
             <div id="controls-right"><strong>右眼</strong></div>
           </div>
           <div id="side" hidden>
-            <label class="row">要補的那隻眼
+            <div class="row"><label for="eye-match-side">要補的那隻眼</label>
               <select id="eye-match-side"><option value="left">左眼</option><option value="right">右眼</option></select>
-            </label>
+              <button id="recalibrate">重新校正</button>
+            </div>
             <small>先補單眼，再回到上方用「眼睛大小」調整雙眼</small>
           </div>
         </details>
