@@ -141,6 +141,10 @@
 
 套件、Wasm 與模型均從本站的 `vendor/mediapipe/` 載入。套件為 npm 的 `@mediapipe/tasks-vision` 1.5.0（[Apache-2.0](./vendor/mediapipe/LICENSE)），模型為 Google MediaPipe Face Landmarker float16 v1，見[來源說明](./vendor/mediapipe/README.txt)。正式頁和測試頁的美顏模組都限制為同源請求，阻擋套件的外部使用紀錄。只有正式頁的選用抓稿功能可連線至 GitHub API。測試用 Playwright 攔截並模擬 API 回應，無須真實 repo 或金鑰。
 
+## 授權
+
+本專案以 [MIT 授權](./LICENSE)釋出：可以自由使用、修改、散布與商用，條件是在副本中保留版權聲明與授權條款。`vendor/mediapipe/` 內的第三方檔案不在此範圍，維持 [Apache-2.0](./vendor/mediapipe/LICENSE)。
+
 ## 待辦
 
 - 在 iPhone Safari 真機展開與收起網址列，確認兩排控制項留出的取景範圍、設定分頁的操作空間，以及倒數和錄影時的調速鍵位置。試拍含導演提示的多篇短稿，確認系統分享與下載的檔名、接拍和複製紀錄。
