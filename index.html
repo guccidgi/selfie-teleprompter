@@ -245,9 +245,13 @@ textarea::placeholder { color: #939fa8 }
 #drawer [aria-selected=true] { color: #09241e; background: var(--mint) }
 #diagnostics { font-size: 12px; overflow-wrap: anywhere; flex: 1 }
 #copy-diagnostics { flex: none; font-size: 14px }
-#quick { display: flex; border-radius: 16px; background: #090d12cf }
-#quick button { background: transparent; min-width: 58px; font-size: 15px }
-#quick button[aria-pressed=true], #settings[aria-expanded=true] { background: var(--mint); color: #09241e }
+#quick {
+  display: grid; grid-template-columns: 48px 78px 48px;
+  border-radius: 16px; background: #090d12cf; -webkit-touch-callout: none;
+}
+#quick button { background: transparent; color: var(--mint); padding: 0; font-size: 22px; touch-action: none }
+#quick-value { display: grid; place-items: center; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums }
+#settings[aria-expanded=true] { background: var(--mint); color: #09241e }
 #controls {
   width: 100%; max-width: 490px; display: grid; align-items: center;
   grid-template-columns: 1fr 1fr 88px 1fr 1fr; justify-items: center;
@@ -311,7 +315,8 @@ dialog button { flex: 1 }
   #drawer { padding: 10px; font-size: 14px }
   #drawer .row { gap: 4px }
   #controls { grid-template-columns: 1fr 1fr 80px 1fr 1fr }
-  #quick button { min-width: 48px; padding: 0 8px }
+  #quick { grid-template-columns: repeat(3, 48px) }
+  #quick-value { font-size: 13px; line-height: 1.2 }
   #elapsed { font-size: 13px; padding-inline: 6px }
 }
 @media (max-height: 760px) {
@@ -469,7 +474,9 @@ dialog button { flex: 1 }
       <p id="diagnostics"></p><button id="copy-diagnostics">複製診斷</button>
     </div>
     <div id="quick" role="group" aria-label="提詞速度（每分鐘字數）">
-      <button id="speed-200">200</button><button id="speed-240">240</button><button id="speed-300">300</button>
+      <button id="quick-minus" aria-label="減速">−</button>
+      <output id="quick-value" aria-label="每分鐘字數"></output>
+      <button id="quick-plus" aria-label="加速">＋</button>
     </div>
     <div id="controls">
       <button class="tool" id="to-script"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>回稿子</button>
@@ -909,7 +916,6 @@ const github = (() => {
 
 // Settings
 const limits = { speed: [120, 480, 240], font: [20, 64, 30], dim: [30, 80, 50] };
-const presets = [200, 240, 300];
 const settings = {};
 for (const [key, [min, max, initial]] of Object.entries(limits)) {
   settings[key] = clamp(Number(read(key, initial)) || initial, min, max);
@@ -919,9 +925,9 @@ function renderSettings() {
   $('font-value').value = settings.font;
   $('dim').value = settings.dim;
   $('dim-value').value = settings.dim + '%';
-  for (const speed of presets) {
-    $('speed-' + speed).setAttribute('aria-pressed', settings.speed === speed);
-  }
+  $('quick-value').value = settings.speed + ' 字/分';
+  $('quick-minus').disabled = settings.speed <= limits.speed[0];
+  $('quick-plus').disabled = settings.speed >= limits.speed[1];
   panel.style.backgroundColor = 'rgba(0,0,0,' + settings.dim / 100 + ')';
   copy.style.fontSize = settings.font + 'px';
 }
@@ -933,7 +939,44 @@ function change(key, value) {
   if (key === 'font') measure();
   if (key === 'speed') updateSpeed();
 }
-for (const speed of presets) $('speed-' + speed).onclick = () => change('speed', speed);
+function bindQuickSpeed(button, direction) {
+  let timer, pointer, suppressClick = false;
+  function step() {
+    const tens = settings.speed / 10;
+    change('speed', 10 * (direction > 0 ? Math.floor(tens) + 1 : Math.ceil(tens) - 1));
+  }
+  function stop(event) {
+    if (pointer === undefined || (event.pointerId !== undefined && event.pointerId !== pointer)) return;
+    clearTimeout(timer);
+    pointer = undefined;
+    if (event.type !== 'pointerup') suppressClick = true;
+  }
+  button.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || button.disabled) return;
+    pointer = event.pointerId;
+    suppressClick = false;
+    timer = setTimeout(function repeat() {
+      suppressClick = true;
+      step();
+      if (!button.disabled) timer = setTimeout(repeat, 120);
+    }, 400);
+  };
+  // Touch pointers can stay captured by the button even after leaving its bounds.
+  button.onpointermove = event => {
+    if (event.pointerId !== pointer) return;
+    const r = button.getBoundingClientRect();
+    if (event.clientX < r.left || event.clientX >= r.right ||
+        event.clientY < r.top || event.clientY >= r.bottom) stop(event);
+  };
+  button.onpointerup = button.onpointerleave = button.onpointercancel = button.onlostpointercapture = stop;
+  window.addEventListener('blur', stop);
+  button.oncontextmenu = event => event.preventDefault();
+  button.onclick = event => {
+    if (!suppressClick || event.detail === 0) step(); // Keep keyboard clicks; don't add a step on release.
+  };
+}
+bindQuickSpeed($('quick-minus'), -1);
+bindQuickSpeed($('quick-plus'), 1);
 for (const [key, step] of [['speed', 10], ['font', 2]]) {
   $(key + '-minus').onclick = () => change(key, settings[key] - step);
   $(key + '-plus').onclick = () => change(key, settings[key] + step);
@@ -1091,12 +1134,28 @@ function readBeauty() {
   return next;
 }
 const beautyPanel = $('beauty-panel'), compare = $('compare'), slider = $('beauty-slider');
-const beautyDebug = new URLSearchParams(location.search).get('debug') === '1';
+const beautyParams = new URLSearchParams(location.search);
+const beautyDebug = beautyParams.get('debug') === '1';
 const levels = readBeauty() || { ...beautyDefaults };
+function eyeMatchUnlocked() {
+  const param = beautyParams.get('eyematch');
+  if (param === '1') {
+    save('showEyeMatch','1');
+    return true;
+  }
+  if (param === '0') {
+    try { localStorage.removeItem('tp.showEyeMatch'); } catch { /* Storage is unavailable. */ }
+    return false;
+  }
+  return read('showEyeMatch','') === '1';
+}
+// Decide once per load so sliding to zero never removes the current control.
+const showEyeMatch = eyeMatchUnlocked() || levels.match > 0;
 const effects = { split:true, left:{size:0,open:0}, right:{size:0,open:0} };
 const effectButtons = {};
 let feature = 'smooth', beautyRun, beautyError = '', beautySnapshot;
 for (const [key,name] of Object.entries(beautyNames)) {
+  if (key === 'match' && !showEyeMatch) continue;
   const button = effectButtons[key] = document.createElement('button');
   button.textContent = name;
   button.onclick = () => { feature = key; renderBeauty(); };
@@ -1141,6 +1200,7 @@ function updateCalibrationLabel() {
   }
 }
 function renderBeauty() {
+  if (feature === 'match' && !showEyeMatch) feature = 'smooth';
   $('beauty-tab').classList.toggle('enabled', hasBeauty());
   $('rec').disabled = phase !== 'recording' && (phase !== 'ready' || !!beautyRun?.loading || !!beautyRun?.interrupted);
   compare.hidden = beautyPanel.hidden || !beautyRun || beautyRun.loading || beautyRun.interrupted;

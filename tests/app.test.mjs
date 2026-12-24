@@ -35,7 +35,7 @@ const server = createServer(async (req, res) => {
 
 const errors = [], external = [];
 let browser, origin;
-async function openPage(mode = 'share', assets = []) {
+async function openPage(mode = 'share', assets = [], { eyeMatch = false } = {}) {
   const context = await browser.newContext({
     viewport: { width: 402, height: 874 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true,
   });
@@ -123,7 +123,11 @@ async function openPage(mode = 'share', assets = []) {
     if (mode === 'insecure') Object.defineProperty(window, 'isSecureContext', { value: false });
     if (mode === 'unsupported') window.MediaRecorder = undefined;
   }, mode);
-  const response = await page.goto(origin + (mode === 'share' ? '/' : '/?countdown=1') + (['debug','github'].includes(mode) ? '&debug=1' : ''));
+  const url = new URL(origin);
+  if (mode !== 'share') url.searchParams.set('countdown','1');
+  if (['debug','github'].includes(mode)) url.searchParams.set('debug','1');
+  if (eyeMatch) url.searchParams.set('eyematch','1');
+  const response = await page.goto(url.href);
   assert.equal(response.status(), 200, '無法開啟 index.html');
   await page.locator('textarea#script').waitFor();
   assert.ok(await page.isVisible('button#go'));
@@ -148,6 +152,18 @@ const offset = page => page.locator('#copy').evaluate(el => -new DOMMatrix(getCo
 const font = page => page.locator('#copy p').first().evaluate(el => getComputedStyle(el).fontSize);
 const background = page => page.locator('#prompter').evaluate(el => getComputedStyle(el).backgroundColor);
 const speed = page => page.locator('#speed-value').textContent();
+async function checkSpeed(page, value) {
+  assert.equal(await page.innerText('#quick output'), value + ' 字/分');
+  assert.equal(await speed(page), String(value));
+  assert.equal(await page.evaluate(() => localStorage.getItem('tp.speed')), String(value));
+  assert.equal(await page.isDisabled('#quick-minus'), value === 120);
+  assert.equal(await page.isDisabled('#quick-plus'), value === 480);
+}
+async function quickSteps(page, steps) {
+  await page.locator(steps > 0 ? '#quick-plus' : '#quick-minus').evaluate((button, n) => {
+    for (let i = 0; i < n; i++) button.click();
+  }, Math.abs(steps));
+}
 async function targets(page) {
   const small = await page.locator('button:visible,a:visible,input:visible,[role=button]:visible').evaluateAll(els =>
     els.filter(el => el.offsetWidth < 48 || el.offsetHeight < (el.closest('#drawer') ? 44 : 48)).map(el => el.id));
@@ -374,7 +390,7 @@ async function layoutCheck(page, selectors) {
   }, selectors);
   assert.deepEqual(issues, [], page.viewportSize().height + 'px ' + issues.join('、'));
 }
-const cameraLayout = '#prompter, #camera button, #countdown, #elapsed, #dim, #gesture-help';
+const cameraLayout = '#prompter, #camera button, #quick output, #countdown, #elapsed, #dim, #gesture-help';
 const beautyLayout = cameraLayout + ', #beauty-caption';
 const gestures = '上下拖稿子：選從哪一句開始\n錄影中點一下稿子：暫停或繼續捲動';
 const tab = (page, name) => page.getByRole('tab', { name, exact: true });
@@ -391,7 +407,7 @@ async function checkPreview(page, bottom = page.viewportSize().height) {
   assert.ok(boxes.length);
   for (const box of boxes) assert.deepEqual(box,[0,0,402,bottom,'cover','50% 50%']);
 }
-async function checkBeautyMode(page, compare = false) {
+async function checkBeautyMode(page, compare = false, expected = features) {
   await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
   for (const id of ['prompter','copy','progress','hint','quick','controls','rec','settings','dim']) {
     assert.ok(await page.isHidden('#'+id), '美顏模式仍顯示 '+id);
@@ -404,7 +420,7 @@ async function checkBeautyMode(page, compare = false) {
   assert.equal(await page.isVisible('#compare'),compare);
   assert.equal(await page.locator('#drawer [role=tab]:visible').count(),2);
   const items = page.locator('#beauty-grid button:visible');
-  assert.deepEqual(await items.allTextContents(),features);
+  assert.deepEqual(await items.allTextContents(),expected);
   assert.equal(await page.locator('#beauty-panel button').filter({hasText:/^(眼睛|單眼補齊)$/}).count(),0);
   assert.equal(await page.locator('#beauty-panel button').filter({hasText:/^(關|淡|濃)$/}).count(),0);
   const slider = page.locator('#beauty-panel input[type=range]');
@@ -442,9 +458,72 @@ async function openBeauty(page) {
   assert.ok(await page.isHidden('#dim'));
 }
 
+async function quickSpeedTests() {
+  const page = await openPage('queue');
+  await camera(page);
+  assert.deepEqual(await page.locator('#quick > *').evaluateAll(els =>
+    els.map(el => [el.localName, el.textContent, el.getAttribute('aria-label')])), [
+    ['button','−','減速'], ['output','240 字/分','每分鐘字數'], ['button','＋','加速'],
+  ]);
+  assert.equal(await page.locator('#speed-200, #speed-240, #speed-300').count(), 0);
+  assert.match(await page.locator('#quick output').evaluate(el => getComputedStyle(el).fontVariantNumeric), /tabular-nums/);
+  await page.tap('#quick-minus');
+  await checkSpeed(page,230);
+  await page.tap('#quick-plus');
+  await checkSpeed(page,240);
+  await page.tap('#settings');
+  await page.tap('#speed-plus');
+  await checkSpeed(page,250);
+  await page.tap('#quick-minus');
+  await checkSpeed(page,240);
+  await quickSteps(page,-12);
+  await checkSpeed(page,120);
+  await quickSteps(page,36);
+  await checkSpeed(page,480);
+  for (const [sign,value] of [['plus',230],['minus',220]]) {
+    await page.evaluate(() => localStorage.setItem('tp.speed','225'));
+    await page.reload();
+    await camera(page);
+    await checkSpeed(page,225);
+    await page.tap('#quick-' + sign);
+    await checkSpeed(page,value);
+  }
+
+  // Advance just the page clock so a late release or an extra click is observable.
+  const now = Date.now();
+  await page.clock.install({time:now});
+  await page.clock.pauseAt(now + 1000);
+  const hold = async sign => {
+    const button = page.locator('#quick-' + sign);
+    const r = await button.boundingBox();
+    await page.mouse.move(r.x + r.width/2, r.y + r.height/2);
+    await page.mouse.down();
+    await page.clock.runFor(390);
+    const before = Number(await speed(page));
+    await page.clock.runFor(260);
+    const after = Number(await speed(page));
+    assert.equal(after - before, sign === 'plus' ? 30 : -30);
+    return after;
+  };
+  for (const stop of ['release','leave','cancel']) {
+    const value = await hold(stop === 'leave' ? 'minus' : 'plus');
+    if (stop === 'leave') await page.mouse.move(10,10);
+    if (stop === 'cancel') await page.dispatchEvent('#quick-plus','pointercancel',{pointerId:1});
+    if (stop !== 'release') {
+      await page.clock.runFor(500);
+      await checkSpeed(page,value);
+    }
+    await page.mouse.up();
+    await page.clock.runFor(500);
+    await checkSpeed(page,value);
+  }
+  await page.context().close();
+  console.log('通過：調速單按、對齊、上下限、長按連發與停止、設定雙向同步');
+}
+
 async function checkControls(page, state, expectedPositions) {
   const standby = state === '待機';
-  const speeds = ['speed-200','speed-240','speed-300'];
+  const speeds = ['quick-minus','quick-plus'];
   const buttons = standby ? ['to-script','back','rec','next','settings'] : ['back','rec'];
   const visible = await page.locator('#camera button:visible').evaluateAll(els => els.map(el => el.id));
   assert.deepEqual(visible.sort(), [...speeds, ...buttons].sort(), state);
@@ -452,11 +531,12 @@ async function checkControls(page, state, expectedPositions) {
   assert.equal(await page.isVisible('#countdown'), state === '倒數');
   assert.ok(await page.isHidden('#hint') && await page.isHidden('#progress'));
   await layoutCheck(page, cameraLayout);
-  const rects = await page.locator('#camera button:visible, #elapsed:visible').evaluateAll(els =>
+  assert.ok((await page.locator('#quick').boundingBox()).width <= 174);
+  const rects = await page.locator('#camera button:visible, #quick output:visible, #elapsed:visible').evaluateAll(els =>
     Object.fromEntries(els.map(el => [el.id, el.getBoundingClientRect().toJSON()])));
   const used = page.viewportSize().height - Math.min(...Object.values(rects).map(r => r.top));
   assert.ok(used <= 190, state + ' 佔用 ' + used + 'px');
-  const positions = speeds.map(id => rects[id]);
+  const positions = ['quick-minus','quick-value','quick-plus'].map(id => rects[id]);
   for (const r of positions) {
     assert.equal(r.top, positions[0].top);
     for (const id of standby ? buttons : [...buttons, 'elapsed']) assert.ok(r.bottom <= rects[id].top);
@@ -467,7 +547,7 @@ async function checkControls(page, state, expectedPositions) {
 }
 
 async function cameraHints(height) {
-  const assets = [], page = await openPage('raw', assets);
+  const assets = [], page = await openPage('raw', assets, {eyeMatch:true});
   await page.setViewportSize({ width:402, height });
   await page.fill('#title','A');
   await page.fill('#script','〇。'.repeat(100));
@@ -479,9 +559,9 @@ async function cameraHints(height) {
   assert.equal(await page.innerText('#hint'), gestures);
   await layoutCheck(page, '#progress, #hint, #camera button');
   if (height === 660) {
-    await page.tap('#speed-200');
+    await page.tap('#quick-minus');
     assert.ok(await page.isHidden('#hint'));
-    assert.equal(await speed(page),'200');
+    await checkSpeed(page,230);
   }
   await page.waitForTimeout(2500);
   assert.ok(await page.isHidden('#progress'));
@@ -610,7 +690,7 @@ async function homeIntro(page) {
 }
 
 async function rawPathTests(mode, height) {
-  const assets = [], page = await openPage(mode, assets);
+  const assets = [], page = await openPage(mode, assets, {eyeMatch:true});
   await page.setViewportSize({ width: 402, height });
   if (mode === 'raw') await homeIntro(page);
   await camera(page);
@@ -659,7 +739,7 @@ async function rawPathTests(mode, height) {
 }
 
 async function beautyRecording(height, effect = '美膚') {
-  const assets = [], page = await openPage('beauty', assets);
+  const assets = [], page = await openPage('beauty', assets, {eyeMatch:true});
   await page.setViewportSize({ width:402, height });
   await page.fill('#title', 'A');
   await page.fill('#script', '〇。'.repeat(100));
@@ -706,8 +786,8 @@ async function beautyRecording(height, effect = '美膚') {
   assert.ok(await page.isDisabled('#beauty-slider'));
   assert.ok(await page.isHidden('#beauty-lock'));
   await checkControls(page, '錄影');
-  await page.tap('#speed-300');
-  assert.equal(await speed(page), '300');
+  await quickSteps(page,6);
+  await checkSpeed(page,300);
   await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector('#copy')).transform).m42 < -3);
   await page.tap('#prompter');
   const before = await offset(page);
@@ -729,8 +809,67 @@ async function beautyRecording(height, effect = '美膚') {
   console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', effect, height);
 }
 
+async function eyeMatchVisibility() {
+  const assets = [], page = await openPage('beauty',assets);
+  const base = page.url();
+  const seven = features.slice(0,7);
+  const flag = () => page.evaluate(() => localStorage.getItem('tp.showEyeMatch'));
+  const calibration = JSON.stringify({right:{version:5,count:18,size:1.1,baseline:.24}});
+  const saved = () => page.evaluate(() => localStorage.getItem('tp.eyeMatch'));
+  async function checkPanel(expected) {
+    await camera(page);
+    await openBeauty(page);
+    await checkBeautyMode(page,false,expected);
+    assert.equal(await page.innerText('#beauty-grid [aria-pressed=true]'),'美膚');
+    for (const id of ['beauty-scope','beauty-caption','eye-notice','recalibrate']) {
+      assert.ok(await page.isHidden('#'+id),id);
+    }
+    assert.equal(await page.evaluate(() => log.webgl),0);
+  }
+  await checkPanel(seven);
+  await page.evaluate(data => localStorage.setItem('tp.eyeMatch',data),calibration);
+  await page.goto(base+'&eyematch=1');
+  assert.equal(await flag(),'1');
+  await checkPanel(features);
+  await page.goto(base);
+  assert.equal(await flag(),'1');
+  await checkPanel(features);
+  await page.goto(base+'&eyematch=0');
+  assert.equal(await flag(),null);
+  await checkPanel(seven);
+  assert.equal(await saved(),calibration);
+  assert.deepEqual(assets,[]);
+
+  // A previously enabled effect stays reachable even after removing the flag.
+  await page.evaluate(() => {
+    localStorage.setItem('tp.showEyeMatch','1');
+    localStorage.setItem('tp.beauty',JSON.stringify({match:2}));
+  });
+  await page.reload();
+  assert.equal(await flag(),null);
+  assert.equal((await beautyValues(page)).match,100);
+  await camera(page);
+  await openBeauty(page);
+  await checkBeautyMode(page,true);
+  await choice(page,'大小眼').tap();
+  assert.equal(await sliderValue(page),'100');
+  assert.ok(await choice(page,'補右眼').isVisible());
+  assert.ok(await page.isVisible('#recalibrate'));
+  await slide(page,0);
+  assert.equal((await beautyValues(page)).match,0);
+  await checkBeautyMode(page);
+  await finishBeauty(page);
+  await openBeauty(page);
+  assert.ok(await choice(page,'大小眼').isVisible());
+  await page.goto(base);
+  await checkPanel(seven);
+  assert.equal(await saved(),calibration);
+  await page.context().close();
+  console.log('通過：大小眼預設隱藏、網址解鎖、保留已用項目與校正、歸零後下次載入隱藏');
+}
+
 async function eyeCalibration() {
-  const page = await openPage('debug');
+  const page = await openPage('debug', [], {eyeMatch:true});
   await page.evaluate(() => localStorage.setItem('tp.eyeMatch',
     JSON.stringify({right:{version:4,size:1.1,open:1.2,count:20,baseline:.25,
       upper:Array(5).fill(1.2),lower:Array(5).fill(1.6),tilt:.7}})));
@@ -874,7 +1013,7 @@ async function eyeCalibration() {
 
 
 async function beautySliders() {
-  const assets = [], page = await openPage('beauty',assets);
+  const assets = [], page = await openPage('beauty',assets,{eyeMatch:true});
   await page.setViewportSize({width:402,height:660});
   const stored = () => beautyValues(page);
   const dot = label => choice(page,label).evaluate(b => {
@@ -995,7 +1134,7 @@ async function beautyMigration() {
 }
 
 async function beautySettings() {
-  const page = await openPage('debug');
+  const page = await openPage('debug', [], {eyeMatch:true});
   await page.evaluate(() => localStorage.setItem('tp.beauty', JSON.stringify({ chin:2 })));
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;
@@ -1056,7 +1195,7 @@ async function beautySettings() {
   console.log('通過：七項強度、大小眼、設定還原、原圖對照、診斷與關閉釋放');
 }
 async function beautyInterruptions() {
-  const assets = [], page = await openPage('beauty', assets);
+  const assets = [], page = await openPage('beauty', assets, {eyeMatch:true});
   await page.setViewportSize({ width:402, height:660 });
   await camera(page);
   await openBeauty(page);
@@ -1142,36 +1281,37 @@ async function mobileTests(height) {
   await page.evaluate(() => document.documentElement.style.setProperty('--bottom','34px'));
   await page.locator('#progress').waitFor({ state:'hidden', timeout:2500 });
   const quickPosition = await checkControls(page, '待機');
-  for (const [name, rate] of [['200', 200], ['240', 240], ['300', 300]]) {
-    const button = page.getByRole('button', { name, exact: true });
-    await button.tap();
-    assert.equal(await speed(page), String(rate));
-    assert.equal(await page.evaluate(() => localStorage.getItem('tp.speed')), String(rate));
-    assert.equal(await button.getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('#quick [aria-pressed=true]').count(), 1);
+  for (const [steps, rate] of [[-4,200],[4,240],[6,300],[-9,210]]) {
+    await quickSteps(page,steps);
+    await checkSpeed(page,rate);
   }
   await page.tap('#settings');
   await page.tap('#speed-plus');
-  assert.equal(await page.locator('#quick [aria-pressed=true]').count(), 0);
+  await checkSpeed(page,220);
   assert.doesNotMatch(await page.textContent('#drawer'), /常用速度/);
   await layoutCheck(page, cameraLayout);
   await page.tap('#rec');
   await page.locator('#countdown').waitFor();
   await checkControls(page, '倒數', quickPosition);
+  await page.tap('#quick-minus');
+  await checkSpeed(page,210);
   await page.waitForFunction(() => log.recorder?.state === 'recording');
   await checkControls(page, '錄影', quickPosition);
-  const jump = await page.locator('#speed-200').evaluate(button => {
+  const jump = await page.locator('#quick-minus').evaluate(button => {
     const y = () => document.querySelector('#copy').getBoundingClientRect().top;
     const before = y();
     button.click();
     return Math.abs(y() - before);
   });
   assert.ok(jump < 0.01, '切換速度當下位置跳動');
-  assert.equal(await speed(page), '200');
+  await checkSpeed(page,200);
   await measure(page, 200, 80);
-  await page.tap('#speed-240');
+  await page.tap('#quick-plus');
+  await checkSpeed(page,210);
   await page.tap('#prompter');
   assert.equal(await page.getAttribute('#prompter', 'aria-pressed'), 'true');
+  await quickSteps(page,3);
+  await checkSpeed(page,240);
   await checkControls(page, '暫停提詞', quickPosition);
   await page.tap('#rec');
   await Promise.all([page.waitForEvent('download'), page.tap('#save-download')]);
@@ -1812,6 +1952,8 @@ try {
   await githubLimits();
   await homeProgress();
   await libraryHint();
+  await quickSpeedTests();
+  await eyeMatchVisibility();
   for (const height of [660,874]) {
     await cameraHints(height);
     await rawPathTests('raw', height);
@@ -1869,7 +2011,7 @@ try {
   assert.equal(await background(page), 'rgba(0, 0, 0, 0.5)');
   await page.tap('#settings');
   await targets(page);
-  await page.getByRole('button', { name: '240', exact: true }).tap();
+  assert.equal(await page.innerText('#quick output'), '240 字/分');
   await page.tap('#speed-plus');
   assert.equal(await speed(page), '250');
   await page.tap('#speed-minus');
@@ -1890,7 +2032,8 @@ try {
   assert.deepEqual(await dim.evaluate(el => [el.min, el.max, el.value]), ['30', '80', '50']);
   await dim.fill('65');
   assert.equal(await background(page), 'rgba(0, 0, 0, 0.65)');
-  await page.getByRole('button', { name: '300', exact: true }).tap();
+  await quickSteps(page,-18);
+  await checkSpeed(page,300);
   await page.reload();
   await camera(page);
   await page.tap('#settings');
@@ -1911,7 +2054,8 @@ try {
   await page.tap('#settings');
   await recording(page, 3);
   await measure(page, 300, 32 * 7);
-  await page.getByRole('button', { name: '240', exact: true }).tap();
+  await quickSteps(page,-6);
+  await checkSpeed(page,240);
   await measure(page, 240, 32 * 7);
   assert.ok(await page.isHidden('#settings'));
   await page.tap('#prompter');
