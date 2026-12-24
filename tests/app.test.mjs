@@ -11,6 +11,7 @@ if (!process.env.PLAYWRIGHT_DIR) {
 }
 const require = createRequire(resolve(process.env.PLAYWRIGHT_DIR, 'package.json'));
 const { chromium } = require('.');
+const microphone = { echoCancellation:false, noiseSuppression:false, autoGainControl:false };
 const types = [
   'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
@@ -21,7 +22,7 @@ const server = createServer(async (req, res) => {
   const mime = /^(beauty|vendor\/mediapipe)\/[\w./-]+$/.test(file) && !file.includes('..')
     ? { '.mjs':'text/javascript', '.js':'text/javascript', '.task':'application/octet-stream', '.wasm':'application/wasm' }[extname(file)]
     : { 'index.html': 'text/html; charset=utf-8', 'manifest.webmanifest': 'application/manifest+json',
-      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png' }[file];
+      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png', 'media.mjs':'text/javascript' }[file];
   if (mime) {
     try {
       const data = await readFile(new URL('../' + file, import.meta.url));
@@ -77,6 +78,7 @@ async function openPage(mode = 'share', assets = [], { eyeMatch = false } = {}) 
     const get = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
       log.requests.push(constraints);
+      if (log.rejectAudio && log.requests.length === 1) throw new DOMException('Audio', 'OverconstrainedError');
       if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
       log.stream = await get(constraints);
       return log.stream;
@@ -219,6 +221,7 @@ async function recording(page, seconds, raw = true) {
   assert.ok(await page.isHidden('#drawer'));
   assert.ok(await page.isHidden('#countdown'));
   assert.deepEqual(await page.evaluate(() => [log.slice, log.raw]), [1000, raw]);
+  assert.deepEqual(await page.evaluate(() => log.requests[0].audio), microphone);
   if (!raw) assert.deepEqual(await page.evaluate(() => log.capture.args), []);
   assert.ok(await page.evaluate(() => {
     const [video] = log.recorder.stream.getVideoTracks();
@@ -228,7 +231,7 @@ async function recording(page, seconds, raw = true) {
   }));
   const mimeType = await page.evaluate(types => types.find(t => MediaRecorder.isTypeSupported(t)), types);
   assert.deepEqual(await page.evaluate(() => log.options), {
-    ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 16000000,
+    ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 16000000, audioBitsPerSecond: 192000,
   });
 }
 
@@ -457,6 +460,29 @@ async function openBeauty(page) {
   await tab(page, '美顏').tap();
   assert.ok(await page.isVisible('#drawer #beauty-panel'));
   assert.ok(await page.isHidden('#dim'));
+}
+
+async function microphoneTests() {
+  const page = await openPage('debug');
+  await page.evaluate(() => { log.rejectAudio = true; });
+  await camera(page);
+  const requests = await page.evaluate(() => log.requests);
+  assert.deepEqual(requests.map(r => r.audio), [microphone, true]);
+  assert.deepEqual(requests[0].video, requests[1].video);
+  // Diagnostics are created later, when beauty is enabled on the same stream.
+  await openBeauty(page);
+  await slide(page,37);
+  await page.locator('#beauty-view').waitFor();
+  await finishBeauty(page);
+  await page.tap('#copy-diagnostics');
+  assert.match(await page.evaluate(() => log.clipboard), /fallback: .*麥克風.*OverconstrainedError/);
+  await recording(page,1,false);
+  await page.waitForTimeout(1100);
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  assert.ok(await page.evaluate(() => log.blob.size > 0 && log.requests.length === 2));
+  await page.context().close();
+  console.log('通過：麥克風限制不相容時重試一次，延後開啟美顏仍可診斷與錄影');
 }
 
 async function quickSpeedTests() {
@@ -1953,6 +1979,7 @@ try {
   await githubLimits();
   await homeProgress();
   await libraryHint();
+  await microphoneTests();
   await quickSpeedTests();
   await eyeMatchVisibility();
   for (const height of [660,874]) {
@@ -1981,7 +2008,7 @@ try {
   await camera(page);
   await targets(page);
   assert.deepEqual(await page.evaluate(() => log.requests), [{
-    audio: true, video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    audio: microphone, video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
   }]);
   assert.deepEqual(await page.evaluate(() => log.locks), ['screen']);
   await visibility(page, 'hidden');
@@ -2146,6 +2173,7 @@ try {
     const failed = await openPage(mode);
     await failed.tap('#go');
     await failed.getByText(message).waitFor();
+    if (mode === 'denied') assert.equal(await failed.evaluate(() => log.requests.length), 1);
     await failed.tap('#to-script');
     await failed.locator('#script').waitFor();
     await failed.context().close();

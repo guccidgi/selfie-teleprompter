@@ -1,16 +1,6 @@
 import { mp4Stats } from './mp4stats.mjs';
 import { version } from './diagnostics.mjs';
-
-const candidates = [
-  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
-  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
-];
-export function recordingOptions() {
-  const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
-  const options = { videoBitsPerSecond:16000000 };
-  if (mimeType) options.mimeType = mimeType;
-  return options;
-}
+import { recordingOptions } from '../media.mjs';
 
 // An empty argument list differs from a frame rate of zero (manual delivery).
 const shortVariants = [
@@ -148,7 +138,8 @@ export async function runTrials(run) {
   const {signal} = run.controller;
   const variants = run.long ? longVariants : shortVariants;
   const labelFor = i => (i+1)+'/'+variants.length+' '+variants[i][0];
-  const report = [version+' · '+navigator.userAgent];
+  const audio = Object.entries(run.diagnostics.microphone).map(([key,value]) => key+': '+value);
+  const report = [[version, navigator.userAgent, ...audio].join(' · ')];
   // Keep first-use inference and shader compilation out of the first take.
   run.progress(labelFor(0)+' · 美膚準備中');
   const d = run.diagnostics, before = d.found+d.empty;

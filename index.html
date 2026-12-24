@@ -1309,7 +1309,7 @@ async function loadBeauty() {
         }
       };
     }
-    await pipeline.start(stream);
+    await pipeline.start(cameraSource);
   } catch (error) {
     if (beautyRun !== run) return;
     const reason = String(error).includes('WebGL2') ? 'WebGL2 初始化' :
@@ -1348,11 +1348,7 @@ $('beauty-scope').onclick = () => {
 $('recalibrate').onclick = () => beautyRun?.pipeline?.recalibrate();
 
 // Recorder
-const candidates = [
-  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
-  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
-];
-let stream, recorder, wake, started, timer, file, objectURL, saved;
+let media, cameraSource, recorder, wake, started, timer, file, objectURL, saved;
 let session = 0, wakeRequest = 0;
 function releaseWake() {
   wakeRequest++;
@@ -1360,7 +1356,7 @@ function releaseWake() {
   wake = null;
 }
 async function requestWake() {
-  if (!navigator.wakeLock || document.visibilityState !== 'visible' || !stream) return;
+  if (!navigator.wakeLock || document.visibilityState !== 'visible' || !cameraSource) return;
   releaseWake();
   const id = wakeRequest;
   try {
@@ -1375,8 +1371,8 @@ function releaseCamera() {
   cancelAnimationFrame(frame);
   closeBeauty();
   beautyError = '';
-  stream?.getTracks().forEach(track => track.stop());
-  stream = null;
+  cameraSource?.stream.getTracks().forEach(track => track.stop());
+  cameraSource = null;
   preview.srcObject = null;
   releaseWake();
 }
@@ -1392,13 +1388,12 @@ async function camera() {
   }
   if (!window.MediaRecorder) return fail('這個瀏覽器不支援錄影，請更新 Safari 或 Chrome。');
   try {
-    const input = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-      audio: true,
-    });
-    if (id !== session) return input.getTracks().forEach(track => track.stop());
-    stream = input;
-    preview.srcObject = stream;
+    media ??= await import('./media.mjs');
+    if (id !== session) return;
+    const input = await media.openCameraStream();
+    if (id !== session) return input.stream.getTracks().forEach(track => track.stop());
+    cameraSource = input;
+    preview.srcObject = input.stream;
     preview.muted = true;
     requestWake();
     await preview.play();
@@ -1420,16 +1415,14 @@ function countdown(n) {
 function start() {
   if (beautyRun?.interrupted) return setPhase('ready');
   try {
-    const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
-    const options = { videoBitsPerSecond: 16000000 };
-    if (mimeType) options.mimeType = mimeType;
+    const options = media.recordingOptions();
     if (beautyRun) beautyRun.capture = beautyRun.pipeline.capture();
-    recorder = new MediaRecorder(beautyRun ? beautyRun.capture : stream, options);
+    recorder = new MediaRecorder(beautyRun ? beautyRun.capture : cameraSource.stream, options);
     const chunks = [];
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     recorder.onerror = () => stop();
     recorder.onstop = () => {
-      const type = chunks[0]?.type || recorder.mimeType || mimeType;
+      const type = chunks[0]?.type || recorder.mimeType || options.mimeType;
       recorder = null;
       releaseCamera();
       if (!chunks.length) return fail('沒有錄到影片，請回稿子再試一次。');

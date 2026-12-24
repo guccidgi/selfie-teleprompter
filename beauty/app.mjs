@@ -1,7 +1,8 @@
 import { createPreview, bindCompare, diagnosticText as lines } from './preview.mjs';
 import { EYES, ema, inverseEye } from './landmarks.mjs';
 import { version } from './diagnostics.mjs';
-import { recordingOptions, runTrials } from './recording-trials.mjs';
+import { runTrials } from './recording-trials.mjs';
+import { recordingOptions } from '../media.mjs';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -315,6 +316,7 @@ function reportFields(blob, elapsed) {
   const mean = n => (n / Math.max(frames,1)).toFixed(2);
   return {
     '測試頁版本':version,
+    ...diagnostics.microphone,
     '迴圈模式':diagnostics.mode, '降頻倍率':diagnostics.stride, '推論次數':stats.detections,
     '回放尺寸':'讀取中…',
     '平均 fps':(frames/elapsed).toFixed(2),

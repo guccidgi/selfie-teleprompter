@@ -10,6 +10,8 @@ import { resolve, extname } from 'node:path';
 
 if (!process.env.PLAYWRIGHT_DIR) throw Error('請設定 PLAYWRIGHT_DIR');
 const { chromium } = createRequire(resolve(process.env.PLAYWRIGHT_DIR, 'package.json'))('.');
+const microphone = { echoCancellation:false, noiseSuppression:false, autoGainControl:false };
+const reportedAudio = { echoCancellation:true, noiseSuppression:false, autoGainControl:false, sampleRate:44100, channelCount:2 };
 const mime = {
   '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.js': 'text/javascript',
   '.wasm': 'application/wasm', '.task': 'application/octet-stream', '.png': 'image/png',
@@ -17,7 +19,7 @@ const mime = {
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
   const type = mime[extname(path)];
-  if (type && /^\/(beauty-spike\.html|apple-touch-icon\.png|(?:beauty|vendor\/mediapipe)\/[\w./-]+)$/.test(path)) {
+  if (type && /^\/(beauty-spike\.html|media\.mjs|apple-touch-icon\.png|(?:beauty|vendor\/mediapipe)\/[\w./-]+)$/.test(path)) {
     try {
       const data = await readFile(new URL('..' + path, import.meta.url));
       return res.writeHead(200, { 'Content-Type': type }).end(data);
@@ -68,6 +70,17 @@ async function open(mode = '') {
     navigator.mediaDevices.getUserMedia = async constraints => {
       calls.push(constraints);
       if (mode === 'denied') throw new DOMException('Denied', 'NotAllowedError');
+      if (mode === 'OverconstrainedError' && calls.length === 1) throw new DOMException('Audio',mode);
+      if (mode === 'TypeError' && calls.length === 1) throw new TypeError('Audio');
+      if (['trials','OverconstrainedError','TypeError'].includes(mode)) {
+        const stream = await get(constraints);
+        // Simulate a browser ignoring a preference and omitting an unsupported field.
+        stream.getAudioTracks()[0].getSettings = () => ({
+          echoCancellation:true, noiseSuppression:false, autoGainControl:false, sampleRate:44100,
+          channelCount:mode === 'TypeError' ? undefined : 2, deviceId:'private-marker',
+        });
+        return stream;
+      }
       if (mode === 'portrait') {
         const c = document.createElement('canvas');
         c.width = 1080;
@@ -779,7 +792,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v9');
+  assert.equal(d['測試頁版本'], 'beauty-spike v10');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -836,7 +849,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v9'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v10'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -1637,7 +1650,7 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
     window.MediaRecorder = class extends MediaRecorder {
       start(...args) {
         const [track] = this.stream.getVideoTracks();
-        trials.push({args,track,started:performance.now(),rate:options.videoBitsPerSecond,type:options.mimeType,
+        trials.push({args,track,started:performance.now(),rate:options.videoBitsPerSecond,audioRate:options.audioBitsPerSecond,type:options.mimeType,
           ready:__beauty.diagnostics()['空結果次數'] > 0,
           camera:!captures.some(c => c.track === track),audio:this.stream.getAudioTracks().length,
           progress:document.querySelector('#trial-progress').innerText,
@@ -1654,7 +1667,11 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
   assert.ok(await shortButton.isDisabled() && await longButton.isDisabled() && await page.isDisabled('#record'));
   await page.locator('#trial-report').filter({hasText:long ? /L2\. / : /G\. /}).waitFor({timeout:60000});
   const report = await page.innerText('#trial-report');
-  assert.ok(report.startsWith('beauty-spike v9 · '+await page.evaluate(() => navigator.userAgent)));
+  assert.ok(report.startsWith('beauty-spike v10 · '+await page.evaluate(() => navigator.userAgent)));
+  for (const [key,value] of Object.entries(reportedAudio)) {
+    assert.ok(report.split('\n')[0].includes(key+': '+value),key);
+  }
+  assert.doesNotMatch(report,/private-marker/);
   const sections = report.split(/\n\n(?=(?:[A-G]|L[12])\. )/).slice(1);
   assert.equal(sections.length,long ? 2 : 7,report);
   for (const [i,section] of sections.entries()) {
@@ -1686,7 +1703,7 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
     rates:captures.map(c => c.args), starts:trials.map(t => t.args),
     raw:trials.filter(t => t.camera).length, last:trials.at(-1).camera,
     settings:trials.every(t => t.ready && t.smooth==='60' && t.eye==='17' && t.audio===1 &&
-      t.type===trials[0].type && t.rate===16000000),
+      t.type===trials[0].type && t.rate===16000000 && t.audioRate===192000),
     positions:trials.map(t => t.progress.split(' ')[0]),
     tracks:new Set(trials.map(t => t.track)).size,
     stopped:[...captures,...trials].every(t => t.track.readyState==='ended'),
@@ -1737,6 +1754,29 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
     long ? '長錄 L1/L2、倒數、休息與分段計數' : noManualFrame ? '跳過 F' : '含 F');
 }
 
+async function microphoneTests() {
+  for (const reason of ['OverconstrainedError','TypeError']) {
+    const { page } = await open(reason);
+    await start(page,false);
+    const requests = await page.evaluate(() => calls);
+    assert.deepEqual(requests.map(r => r.audio),[microphone,true]);
+    assert.deepEqual(requests[0].video,requests[1].video);
+    const fields = await diagnostics(page);
+    const expected = { ...reportedAudio };
+    if (reason === 'TypeError') expected.channelCount = '未提供';
+    for (const [key,value] of Object.entries(expected)) assert.equal(fields[key],String(value),key);
+    assert.doesNotMatch(JSON.stringify(fields),/private-marker/);
+    const log = JSON.parse(fields['fallback 紀錄']).filter(line => line.includes('麥克風'));
+    assert.equal(log.length,1);
+    assert.ok(log[0].includes(reason) && log[0].includes('audio: true'));
+    await page.click('#record');
+    await page.locator('#report').filter({ hasText:/回放尺寸: [1-9]/ }).waitFor();
+    assert.deepEqual(await page.evaluate(() => kinds),['audio','video']);
+    await page.context().close();
+  }
+  console.log('通過：麥克風備援可錄影，診斷列出實際設定與缺漏欄位');
+}
+
 async function cameraTest() {
   const { page, assets } = await open();
   await math(page);
@@ -1749,7 +1789,7 @@ async function cameraTest() {
       transform:getComputedStyle(c).transform, fit:getComputedStyle(c).objectFit };
   });
   assert.deepEqual(info.call, {
-    audio:true, video:{ facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30} },
+    audio:microphone, video:{ facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30} },
   });
   assert.ok(info.w && info.h && info.w === info.cw && info.h === info.ch);
   assert.equal(info.transform,'matrix(-1, 0, 0, 1, 0, 0)');
@@ -1783,6 +1823,7 @@ async function cameraTest() {
   assert.equal(result.timeslice,1000);
   assert.equal(result.options.mimeType,result.type);
   assert.equal(result.options.videoBitsPerSecond,16000000);
+  assert.equal(result.options.audioBitsPerSecond,192000);
   assert.ok(result.size > 0 && result.w === info.w && result.h === info.h);
   const text = await page.innerText('#report');
   const fields = Object.fromEntries(text.split('\n').map(line => {
@@ -1794,7 +1835,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v9');
+  assert.equal(fields['測試頁版本'],'beauty-spike v10');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -1833,6 +1874,7 @@ try {
   await emptyResultTests();
   await loopTests();
   await inferenceTests();
+  await microphoneTests();
   await cameraTest();
   await recordingTrials();
   await recordingTrials({noManualFrame:true});
@@ -1849,6 +1891,7 @@ try {
     const { page } = await open(mode);
     await page.click('#start');
     await page.locator('#error').filter({ hasText:message }).waitFor();
+    if (mode === 'denied') assert.equal(await page.evaluate(() => calls.length),1);
     assert.ok(await page.isDisabled('#record'));
     await page.context().close();
   }

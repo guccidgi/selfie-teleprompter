@@ -1,7 +1,7 @@
 import { describe } from './detector.mjs';
 import { eyeScales } from './landmarks.mjs';
 
-export const version = 'beauty-spike v9';
+export const version = 'beauty-spike v10';
 
 export function createDiagnostics(video, settings = {}) {
   const created = performance.now();
@@ -92,7 +92,7 @@ export function createDiagnostics(video, settings = {}) {
       const left = settings.split ? settings.left.size : settings.eye;
       const right = settings.split ? settings.right.size : settings.eye;
       return {
-        '測試頁版本':version, '迴圈模式':d.mode, 'rVFC 回呼數':d.callbacks,
+        '測試頁版本':version, ...d.microphone, '迴圈模式':d.mode, 'rVFC 回呼數':d.callbacks,
         '繪製格數':d.frames, '推論次數':d.detections, '重複略過數':d.skips,
         '最後 mediaTime':d.mediaTime, 'video.readyState':video.readyState, 'video.paused':video.paused,
         'videoWidth×videoHeight':video.videoWidth+'×'+video.videoHeight,

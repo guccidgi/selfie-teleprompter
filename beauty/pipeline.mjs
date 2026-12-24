@@ -1,6 +1,7 @@
 import { createTracker, drawPoints } from './landmarks.mjs';
 import { createRenderer } from './shaders.mjs';
 import { loadInference } from './inference.mjs';
+import { openCameraStream } from '../media.mjs';
 
 function needsFace(s) {
   if (s.compare) return false;
@@ -206,15 +207,14 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
   }
   async function openCamera() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode:'user', width:{ ideal:1920 }, height:{ ideal:1080 }, frameRate:{ ideal:30 } },
-        audio: true,
-      });
+      const input = await openCameraStream();
+      stream = input.stream;
       if (stopped) return close();
       video.srcObject = stream;
       video.muted = true;
       onReady();
       await video.play();
+      return input;
     } catch (error) {
       d.error(error);
       throw Error(error.name === 'NotAllowedError'
@@ -231,9 +231,11 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     if (!canvas.captureStream) throw Error('瀏覽器不支援畫布錄影（captureStream），請更新 Safari。');
     if (!window.MediaRecorder) throw Error('瀏覽器不支援錄影（MediaRecorder），請更新 Safari。');
     initRenderer();
-    if (borrowed) stream = input;
-    else await openCamera();
+    if (borrowed) stream = input.stream;
+    else input = await openCamera();
     if (stopped || lost) return;
+    d.microphone = input.microphone;
+    if (input.fallback) d.notify({ fallback:input.fallback });
     stream.getVideoTracks()[0].addEventListener('ended', cameraEnded);
     if (d.mode === 'rAF') d.notify({ fallback:'無 rVFC，使用 rAF' });
     if (borrowed) loading = new AbortController();
