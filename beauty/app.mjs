@@ -8,6 +8,7 @@ const params = new URLSearchParams(location.search);
 const seconds = Number(params.get('seconds'));
 const duration = Number.isInteger(seconds) && seconds >= 1 && seconds <= 60 ? seconds : 10;
 const trialSeconds = params.get('trialSeconds') === '1' ? 1 : 8;
+const longSeconds = params.get('longSeconds') === '2' ? 2 : 60;
 $('duration').textContent = duration;
 const settings = { test:{} };
 let diagnostics;
@@ -126,23 +127,30 @@ bindCompare(compare, original);
 
 const canvas = $('preview'), record = $('record'), playback = $('playback');
 let pipeline, fpsTimer, countdown, timer, stats, recorder, capture, file;
-const trial = $('trial'), results = $('trial-results'), trialCopy = $('trial-copy');
+const trial = $('trial'), longTrial = $('long-trial'), results = $('trial-results'), trialCopy = $('trial-copy');
+trial.querySelector('small').textContent = '7 組 × '+trialSeconds+' 秒';
+longTrial.querySelector('small').textContent = '2 組 × '+longSeconds+' 秒';
 const progress = text => { $('trial-progress').textContent = text; };
 let running;
+function disableRecording(disabled) {
+  record.disabled = trial.disabled = longTrial.disabled = disabled;
+}
 function endTrials() {
   if (!running) return;
   $('smooth').value = running.smooth;
   $('smooth').oninput();
   $('toggle').disabled = compare.disabled = false;
-  record.disabled = trial.disabled = !!$('camera-error').textContent;
+  disableRecording(!!$('camera-error').textContent);
   running = null;
 }
-trial.onclick = async () => {
+trial.onclick = longTrial.onclick = async event => {
+  const long = event.currentTarget === longTrial;
   const run = running = {
-    controller:new AbortController(), smooth:$('smooth').value, seconds:trialSeconds,
+    controller:new AbortController(), smooth:$('smooth').value, long, seconds:long ? longSeconds : trialSeconds,
     source:$('source').srcObject, canvas, diagnostics, progress,
   };
-  record.disabled = trial.disabled = $('toggle').disabled = compare.disabled = true;
+  disableRecording(true);
+  $('toggle').disabled = compare.disabled = true;
   results.hidden = trialCopy.hidden = $('diagnostic-text').hidden = true;
   $('copy-diagnostics').textContent = '複製診斷';
   original(false);
@@ -156,7 +164,7 @@ trial.onclick = async () => {
     results.hidden = trialCopy.hidden = false;
     results.open = true;
     $('trial-report').scrollTop = 0;
-    progress('7/7 已完成');
+    progress(long ? '2/2 已完成' : '7/7 已完成');
   } catch {
     if (running === run) progress('測試失敗，請重試');
   } finally {
@@ -193,7 +201,7 @@ function close() {
   $('eye-notice').textContent = '';
   $('eye-notice').hidden = true;
   original(false);
-  record.disabled = trial.disabled = true;
+  disableRecording(true);
   $('close').disabled = false;
   $('start').disabled = false;
   $('start').textContent = '開啟前鏡頭與麥克風';
@@ -240,7 +248,7 @@ $('start').onclick = async () => {
   $('error').textContent = $('camera-error').textContent = '';
   $('diagnostic-text').hidden = true;
   results.hidden = trialCopy.hidden = true;
-  progress('7 組 · 每組 '+trialSeconds+' 秒');
+  progress('');
   $('copy-diagnostics').textContent = '複製診斷';
   $('start').disabled = true;
   $('start').textContent = '正在開啟相機與載入模型…';
@@ -275,7 +283,7 @@ $('start').onclick = async () => {
   }
   function onFrame(start, end, face, since) {
     if (running) running.onDraw?.();
-    else if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = trial.disabled = false;
+    else if (record.disabled && !recorder && !$('camera-error').textContent) disableRecording(false);
     if (stats && recorder.state === 'recording') measure(start, end, face);
     missingSince = since;
     updateStatus(end);
@@ -288,7 +296,7 @@ $('start').onclick = async () => {
   }
   function onError(message) {
     $('camera-error').textContent = message;
-    record.disabled = trial.disabled = true;
+    disableRecording(true);
     running?.controller.abort();
     if (!d.lost) d.error(Error(message));
   }
@@ -356,7 +364,8 @@ function finish(blob, elapsed) {
 }
 
 record.onclick = () => {
-  record.disabled = trial.disabled = $('close').disabled = true;
+  disableRecording(true);
+  $('close').disabled = true;
   results.open = false;
   const fail = error => {
     diagnostics.error(error?.error || error || Error('沒有錄到影片'));

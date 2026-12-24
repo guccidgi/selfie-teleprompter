@@ -68,9 +68,9 @@ async function openPage(mode = 'share', assets = [], { eyeMatch = false } = {}) 
       if (kind.includes('webgl')) log.webgl++;
       return getContext.call(this, kind, ...args);
     };
-    proto.captureStream = function(rate) {
-      const capture = captureStream.call(this, rate);
-      log.capture = { rate, track:capture.getVideoTracks()[0], canvas:this };
+    proto.captureStream = function(...args) {
+      const capture = captureStream.apply(this, args);
+      log.capture = { args, track:capture.getVideoTracks()[0], canvas:this };
       return capture;
     };
     const devices = navigator.mediaDevices;
@@ -219,11 +219,12 @@ async function recording(page, seconds, raw = true) {
   assert.ok(await page.isHidden('#drawer'));
   assert.ok(await page.isHidden('#countdown'));
   assert.deepEqual(await page.evaluate(() => [log.slice, log.raw]), [1000, raw]);
+  if (!raw) assert.deepEqual(await page.evaluate(() => log.capture.args), []);
   assert.ok(await page.evaluate(() => {
     const [video] = log.recorder.stream.getVideoTracks();
     return log.recorder.stream.getAudioTracks()[0] === log.stream.getAudioTracks()[0] &&
       (log.raw ? video === log.stream.getVideoTracks()[0] :
-        video === log.capture.track && log.capture.rate === 30 && log.capture.canvas === document.querySelector('#beauty-view'));
+        video === log.capture.track && log.capture.canvas === document.querySelector('#beauty-view'));
   }));
   const mimeType = await page.evaluate(types => types.find(t => MediaRecorder.isTypeSupported(t)), types);
   assert.deepEqual(await page.evaluate(() => log.options), {

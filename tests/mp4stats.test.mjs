@@ -51,6 +51,38 @@ const defaults = await mp4Stats(file(movie(full('stts',0,u32(0))),
 assert.deepEqual(defaults.timeline,[4294968,4294968.04]);
 assert.equal(defaults.fps,25);
 
+// The first video timestamp is not zero. Keep an empty interval and count a
+// sample exactly on a 10 s boundary in the following interval.
+const segment = (offset,count,delta) => box('moof',box('traf',
+  full('tfhd',8,u32(7),u32(delta)),full('tfdt',0,u32(777+offset)),full('trun',0,u32(count))));
+const minute = file(movie(full('stts',0,u32(0))),
+  segment(0,250,40),segment(10000,200,50),segment(30000,250,40),
+  segment(40000,200,50),segment(50000,125,80),segment(60000,1,40));
+const long = await mp4Stats(minute,{windowSeconds:60});
+assert.deepEqual(long.samplesPer10s,[250,200,0,250,200,125]);
+assert.equal(long.samples,1026);
+assert.equal(long.outsideWindow,1);
+const broken = file(movie(full('stts',0,u32(0))),segment(0,2,0xffffffff),segment(20000,2,40));
+const bounded = await mp4Stats(broken,{windowSeconds:60});
+assert.deepEqual(bounded.samplesPer10s,[1,0,2,0,0,0]);
+assert.equal(bounded.outsideWindow,1);
+assert.equal(bounded.anomalies.length,2);
+
+// A long take can exceed 100 MB. The Blob path must work without materializing
+// the entire recording. Include an extended-size mdat between video fragments.
+class SlicedRecording extends Blob {
+  arrayBuffer() { throw Error('Whole recording read'); }
+}
+const clip = new SlicedRecording([file(movie(full('stts',0,u32(0))),segment(0,250,40)),
+  Uint8Array.from([...u32(1),...text('mdat'),...u32(0),...u32(16+4096)]),
+  new Uint8Array(4096),Uint8Array.from(segment(10000,200,50))]);
+const sliced = await mp4Stats(clip,{windowSeconds:20});
+assert.deepEqual(sliced.samplesPer10s,[250,200]);
+assert.equal(sliced.fragments,2);
+// A truncated MP4 still has a recognizable file header.
+const truncated = file([...u32(64),...text('moov')]);
+assert.equal((await mp4Stats(new Blob([truncated]))).message,'MP4 時間資訊不完整，無法解析');
+
 // A 600 Hz media clock rounds 13/26 ticks to 22/43 ms. The huge final duration
 // affects the timeline end, but is not an interval between two sample starts.
 const ticks = [13,26,13,26,30,48,38,1,4,5,6,600,0xffffffff];

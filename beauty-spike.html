@@ -54,8 +54,10 @@ html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #trial-tools { margin-top:6px; font-size:13px }
 #trial-bar { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
 #trial-bar button,#trial-progress,#trial-results { background:#11161bef; border-radius:14px }
-#trial-bar button { padding:0 12px; color:var(--mint) }
+#trial-bar button { flex-direction:column; padding:0 8px; color:var(--mint) }
+#trial-bar small { color:var(--muted); font-weight:400; font-variant-numeric:tabular-nums }
 #trial-progress { padding:5px 8px }
+#trial-progress:empty { display:none }
 #trial-results { margin-top:5px }
 #trial-results summary { padding-left:12px; border:0; line-height:48px }
 #trial-report { font:13px/1.55 ui-monospace,monospace }
@@ -159,7 +161,8 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
     <pre id="diagnostic-text" hidden></pre>
     <div id="trial-tools">
       <div id="trial-bar">
-        <button id="trial" disabled>錄影對照測試</button>
+        <button id="trial" disabled>錄影對照測試<small aria-hidden="true"></small></button>
+        <button id="long-trial" disabled>長時間錄影測試<small aria-hidden="true"></small></button>
         <span id="trial-progress" role="status"></span>
         <button id="trial-copy" hidden>複製報告</button>
       </div>

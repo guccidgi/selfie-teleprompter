@@ -259,7 +259,9 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     get model() { return model; },
     get camera() { return stream.getVideoTracks()[0].getSettings(); },
     capture() {
-      const [image] = canvas.captureStream(30).getVideoTracks();
+      // iOS 18.7 Safari dropped frames with an explicit rate. In 8 s with 240
+      // draws and start(1000), captureStream(30) gave 230 samples vs 241 without a rate.
+      const [image] = canvas.captureStream().getVideoTracks();
       return new MediaStream([image, ...stream.getAudioTracks()]);
     },
   };

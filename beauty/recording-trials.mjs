@@ -13,20 +13,22 @@ export function recordingOptions() {
 }
 
 // An empty argument list differs from a frame rate of zero (manual delivery).
-const variants = [
+const shortVariants = [
   ['A',[30],[1000]], ['B',[30],[]],
   ['C',[],[1000]],   ['D',[],[]],
   ['E',[60],[]],     ['F',[0],[]],
   ['G',null,[1000]],
 ];
+const longVariants = [['L1',[],[1000]], ['L2',[],[]]];
 
-async function take(run, rate, slice) {
+async function take(run, rate, slice, label) {
   const {canvas, source, diagnostics:d, seconds, controller:{signal}} = run;
   const result = {draws:0, callbacks:0, elapsed:0, error:'無'};
   const chunks = [];
-  let track, recorder, timer, timeout, cancel, start;
+  let track, recorder, timer, timeout, countdown, cancel, start;
   // Freeze both counters when stop is requested, before the encoder drains.
   function snapshot() {
+    clearInterval(countdown);
     run.onDraw = null;
     if (!start) return;
     result.elapsed = (performance.now()-start.time)/1000;
@@ -56,6 +58,16 @@ async function take(run, rate, slice) {
       recorder.onstop = resolve;
       recorder.start(...slice);
       start = {time:performance.now(), frames:d.frames, callbacks:d.callbacks};
+      if (run.long) {
+        let last;
+        const tick = () => {
+          const left = Math.ceil(seconds-(performance.now()-start.time)/1000);
+          if (left > 0 && left !== last) run.progress(label+' · 剩下 '+left+' 秒');
+          last = left;
+        };
+        tick();
+        countdown = setInterval(tick,250);
+      }
       if (rate?.[0] === 0) {
         run.onDraw = () => {
           try { track.requestFrame(); }
@@ -67,6 +79,7 @@ async function take(run, rate, slice) {
       }
       timer = setTimeout(() => {
         snapshot();
+        if (run.long) run.progress(label+' · 分析中');
         try { if (recorder.state !== 'inactive') recorder.stop(); }
         catch (error) { reject(error); }
       },seconds*1000);
@@ -97,11 +110,11 @@ async function take(run, rate, slice) {
 }
 
 const fixed = n => Number.isFinite(n) ? n.toFixed(3) : '未提供';
-function timing(stats, elapsed) {
+function timing(stats, elapsed, windowSeconds) {
   if (stats.message) return stats.message;
   const {samples,timeline,endSeconds,fps,histogram,anomalies} = stats;
   const invalid = anomalies.map(a => '#'+a.sample+' @ '+fixed(a.at)+'s ('+fixed(a.duration)+'s)');
-  return [
+  const lines = [
     '影像 sample 數: '+samples+' · fragment 數: '+stats.fragments,
     '解碼時間軸 (秒): '+fixed(timeline[0])+' → '+fixed(endSeconds),
     '平均 fps（時間軸）: '+fixed(fps)+' · 平均 fps（實錄）: '+fixed(samples/elapsed),
@@ -109,26 +122,35 @@ function timing(stats, elapsed) {
     '相鄰間隔直方圖（前 8）: '+(histogram.map(([ms,n]) => ms+'ms × '+n).join('、') || '無'),
     '> 50ms: '+stats.over50+' · > 80ms: '+stats.over80+' · 最大: '+fixed(stats.maxMs)+'ms',
     '異常 duration 數: '+anomalies.length+(invalid.length ? '\n'+invalid.join('、') : ''),
-  ].join('\n');
+  ];
+  if (windowSeconds) {
+    const bins = stats.samplesPer10s.map((count,i) =>
+      i*10+'–'+Math.min((i+1)*10,windowSeconds)+' 秒 '+count);
+    lines.push('每 10 秒一段的 sample 數: '+bins.join('、')+' · 區間外: '+stats.outsideWindow);
+  }
+  return lines.join('\n');
 }
 
-async function section(run, [name,rate,slice]) {
-  const {draws,callbacks,elapsed,error,blob,message} = await take(run,rate,slice);
+async function section(run, [name,rate,slice], label) {
+  const {draws,callbacks,elapsed,error,blob,message} = await take(run,rate,slice,label);
+  const windowSeconds = run.long ? run.seconds : 0;
   const path = rate ? 'captureStream('+rate+')'+(name==='F' ? ' + requestFrame()' : '') : '相機原始串流';
   return [
     name+'. '+path+' + start('+slice+')',
     '實錄秒數: '+fixed(elapsed)+' · draw 次數: '+draws+' · rVFC 回呼數: '+callbacks,
     'Blob 大小 (bytes): '+(blob?.size || 0)+' · Blob type: '+(blob?.type || '無'),
     'recorder error: '+error,
-    message || (blob?.size ? timing(await mp4Stats(blob),elapsed) : '沒有錄到影片'),
+    message || (blob?.size ? timing(await mp4Stats(blob,{windowSeconds}),elapsed,windowSeconds) : '沒有錄到影片'),
   ].join('\n');
 }
 
 export async function runTrials(run) {
   const {signal} = run.controller;
+  const variants = run.long ? longVariants : shortVariants;
+  const labelFor = i => (i+1)+'/'+variants.length+' '+variants[i][0];
   const report = [version+' · '+navigator.userAgent];
-  // Keep first-use inference and shader compilation out of A's measured window.
-  run.progress('1/7 A · 美膚準備中');
+  // Keep first-use inference and shader compilation out of the first take.
+  run.progress(labelFor(0)+' · 美膚準備中');
   const d = run.diagnostics, before = d.found+d.empty;
   await new Promise(resolve => {
     const finish = () => {
@@ -143,12 +165,13 @@ export async function runTrials(run) {
   });
   if (signal.aborted) return;
   for (const [i,variant] of variants.entries()) {
-    const label = (i+1)+'/'+variants.length+' '+variant[0];
+    const label = labelFor(i);
     run.progress(label+' · 錄影中');
-    report.push(await section(run,variant));
+    report.push(await section(run,variant,label));
     if (signal.aborted) return;
-    if (i+1 < variants.length) {
-      run.progress(label+' · 休息中');
+    if (i+1 === variants.length) break;
+    for (let left=run.long ? 2 : 1; left>0; left--) {
+      run.progress(label+(run.long ? ' · 休息 '+left+' 秒' : ' · 休息中'));
       await new Promise(resolve => setTimeout(resolve,1000));
       if (signal.aborted) return;
     }
