@@ -697,7 +697,8 @@ async function beautyRecording(height, effect = '美膚') {
 async function eyeCalibration() {
   const page = await openPage('debug');
   await page.evaluate(() => localStorage.setItem('tp.eyeMatch',
-    JSON.stringify({right:{version:2,size:1.1,open:1.2,count:20,baseline:.25}})));
+    JSON.stringify({right:{version:4,size:1.1,open:1.2,count:20,baseline:.25,
+      upper:Array(5).fill(1.2),lower:Array(5).fill(1.6),tilt:.7}})));
   // Return synthetic coordinates at camera speed, independent of software GPU startup.
   // The other recording tests use the real worker and model.
   await page.addInitScript(() => {
@@ -717,8 +718,8 @@ async function eyeCalibration() {
           const depth = a===33 ? .6*half : 0;
           points[a] = { x:x-projected, y:.4, z:depth };
           points[b] = { x:x+projected, y:.4, z:-depth };
-          points[u] = { x, y:.4-.12*width/h, z:0 };
-          points[d] = { x, y:.4+.12*width/h, z:0 };
+          points[u] = {x,y:.4-.12*width/h};
+          points[d] = {x,y:.4+.12*width/h};
         }
         eye([33,133,159,145],.35,widths[0]);
         eye([362,263,386,374],.65,widths[1]);
@@ -731,7 +732,11 @@ async function eyeCalibration() {
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('tp.eyeMatch')));
   const measuring = page.getByText('請正對鏡頭 2 秒，正在量兩眼大小', { exact:true });
   const done = page.getByText('已校正', { exact:true });
-  const caption = text => page.getByText(text,{exact:true}).waitFor({timeout:7500});
+  const caption = async text => {
+    await page.getByText(text,{exact:true}).waitFor({timeout:7500});
+    assert.ok(await page.locator('#beauty-caption').evaluate(el =>
+      el.scrollWidth<=el.clientWidth && el.clientHeight<=parseFloat(getComputedStyle(el).lineHeight)));
+  };
   const retry = choice(page,'重新校正');
   await camera(page);
   await openBeauty(page);
@@ -745,10 +750,11 @@ async function eyeCalibration() {
   await page.evaluate(() => window.widths=[80,100]);
   await slide(page,100);
   await measuring.waitFor();
-  await caption('已校正：放大 20%、睜開 0%');
+  await caption('已校正：放大 20%、上眼皮提高 52%');
   const {right} = await saved();
-  assert.equal(right.version,3);
-  assert.ok(Math.abs(right.size-1.2)<.001 && Math.abs(right.open-1)<.001 && right.count>=12);
+  assert.deepEqual(Object.keys(right).sort(),['baseline','count','size','version']);
+  assert.equal(right.version,5);
+  assert.ok(Math.abs(right.size-1.2)<.001 && right.count>=12);
   assert.ok(Math.abs(right.baseline-.24)<.001);
   for (const height of [660,874]) {
     await page.setViewportSize({width:402,height});
@@ -757,7 +763,7 @@ async function eyeCalibration() {
     assert.ok(await page.locator('#drawer').evaluate(el => el.scrollHeight<=el.clientHeight));
   }
   await slide(page,50);
-  await caption('已校正：放大 10%、睜開 0%');
+  await caption('已校正：放大 10%、上眼皮提高 26%');
   await setEffect(page,'大眼',30);
   await page.tap('#beauty-scope');
   await page.tap('#beauty-scope');
@@ -766,6 +772,11 @@ async function eyeCalibration() {
   await page.tap('#copy-diagnostics');
   const half = await page.evaluate(() => log.clipboard);
   assert.match(half,/大小眼強度: 50/);
+  assert.match(half,/套用 size: 1\.265/);
+  assert.match(half,/基準睜開比: 0\.240/);
+  assert.match(half,/上眼瞼倍率: 1\.300, 1\.300, 1\.290, 1\.250, 1\.150/);
+  assert.match(half,/下眼瞼倍率: 1\.100(, 1\.100){4}/);
+  assert.doesNotMatch(half,/固定 open|眼型傾斜角|眼瞼取樣|眼型差異過大/);
   assert.match(half,/左眼倍率: 1\.075/);
   assert.match(half,/右眼倍率: 1\.265/); // 1.10 × 1.15
   await page.reload();
@@ -773,14 +784,13 @@ async function eyeCalibration() {
   await page.tap('#copy-diagnostics');
   const text = await page.evaluate(() => log.clipboard);
   assert.match(text,/校正狀態: 已校正/);
-  assert.match(text,/固定 size: 1\.200/);
-  assert.match(text,/固定 open: 1\.000/);
   assert.match(text,/基準睜開比: 0\.240/);
+  assert.match(text,/套用 size: —/); // No face since reload.
   assert.ok(text.includes('校正樣本數: '+right.count));
   assert.ok(await measuring.isHidden());
   await openBeauty(page);
   await choice(page,'大小眼').tap();
-  await caption('已校正：放大 10%、睜開 0%');
+  await caption('已校正：放大 10%、上眼皮提高 26%');
   await page.evaluate(() => window.widths=[100,90]);
   await choice(page,'補右眼').tap();
   await measuring.waitFor();
@@ -788,16 +798,16 @@ async function eyeCalibration() {
   await done.waitFor();
   const both = await saved();
   assert.deepEqual(both.right,right);
-  assert.equal(both.left.version,3);
+  assert.equal(both.left.version,5);
   assert.ok(Math.abs(both.left.size-100/90)<.001);
   await page.tap('#settings');
-  await caption('已校正：放大 6%、睜開 0%');
+  await caption('已校正：放大 6%、上眼皮提高 26%');
   await choice(page,'補左眼').tap();
-  await caption('已校正：放大 10%、睜開 0%');
+  await caption('已校正：放大 10%、上眼皮提高 26%');
   await page.evaluate(() => window.widths=[90,100]);
   await retry.tap();
   await measuring.waitFor();
-  await caption('已校正：放大 6%、睜開 0%');
+  await caption('已校正：放大 6%、上眼皮提高 26%');
   const updated = await saved();
   assert.ok(Math.abs(updated.right.size-100/90)<.001);
   assert.ok(Math.abs(updated.right.baseline-.24)<.001);
@@ -805,7 +815,10 @@ async function eyeCalibration() {
   await page.evaluate(() => window.widths=[100,100]);
   await retry.tap();
   await measuring.waitFor();
-  await caption('這一眼沒有比較小，沒有調整');
+  await caption('已校正：放大 0%、上眼皮提高 26%');
+  await slide(page,70);
+  await caption('已校正：放大 0%、上眼皮提高 36%');
+  assert.doesNotMatch(await page.locator('#drawer').innerText(),/沒有調整|眼型差異過大/);
   await page.evaluate(() => window.widths=null);
   await retry.tap();
   await measuring.waitFor();

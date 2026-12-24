@@ -15,8 +15,8 @@ function readEyes() {
     for (const side of ['left','right']) {
       const value = data?.[side];
       if (validEyeMatch(value)) {
-        const {version,size,open,count,baseline} = value;
-        eyes[side] = {version,size,open,count,baseline};
+        const {version,count,size,baseline} = value;
+        eyes[side] = {version,count,size,baseline};
       }
     }
   } catch { /* Storage may be unavailable or corrupt. */ }

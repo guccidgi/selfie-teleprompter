@@ -62,6 +62,9 @@ precision highp float;
 uniform highp sampler2D camera, softened, mask;
 uniform vec2 resolution, leftScale, rightScale;
 uniform vec3 leftEye, rightEye;
+uniform int matchedEye;
+uniform vec4 lidBasis;
+uniform vec2 turn, lidGains[5];
 uniform float strength, chin;
 uniform vec2 wrinkles, cheekShift;
 uniform vec3 leftCheek, rightCheek;
@@ -71,14 +74,37 @@ uniform bool filterSkin;
 uniform bool activeEffects;
 out vec4 color;
 
-vec2 offsetAt(vec2 p, vec3 eye, vec2 scale) {
+float fade(float r, float span) {
+  float t = min(1.,(1.-r)/span);
+  return t*t*t*(10. + t*(6.*t - 15.));
+}
+
+vec2 offsetAt(vec2 p, vec3 eye, vec2 scale, int side) {
   vec2 delta = p - eye.xy;
   float d = length(delta);
   if (d >= eye.z) return vec2(0.);
   // Spread the return to the original image over the outer 70%. Evaluate
   // from the rim inwards so the quintic and its first two derivatives vanish there.
-  float t = min(1., (1. - d / eye.z) / .7);
-  float weight = t*t*t*(10. + t*(6.*t - 15.));
+  float r = d / eye.z;
+  float weight = fade(r,.7);
+  if (matchedEye == side) {
+    // Inverse rotation in the inner-to-outer, upward frame. Preserve the
+    // full angle at the corners and feather to identity outside them.
+    vec2 local = vec2(dot(delta,lidBasis.xy),dot(delta,lidBasis.zw));
+    vec2 q = local + fade(r,.5)*(turn.x*local + turn.y*vec2(local.y,-local.x));
+    q.x *= mix(1.,1./scale.x,weight);
+    float pos = clamp(q.x/eye.z/.15+2.,0.,4.);
+    int i = min(3,int(pos));
+    vec2 pair = mix(lidGains[i],lidGains[i+1],smoothstep(0.,1.,pos-float(i)));
+    // Blend out lateral differences above/below the lid so steep changes
+    // in the contour don't draw vertical streaks into the surrounding skin.
+    pair = mix(pair,lidGains[2],smoothstep(.19,.51,abs(q.y)/eye.z));
+    // Smooth the change in slope across the eye axis, too.
+    float gain = mix(pair.y,pair.x,smoothstep(-.01,.01,q.y/eye.z));
+    q.y *= mix(1.,1./(scale.x*gain),weight);
+    q -= local;
+    return q.x*lidBasis.xy + q.y*lidBasis.zw;
+  }
   return delta * (1. / scale - 1.) * weight;
 }
 
@@ -109,7 +135,7 @@ void main() {
   vec2 p = vec2(gl_FragCoord.x, resolution.y - gl_FragCoord.y);
   float light = 0.;
   if (activeEffects) {
-    vec2 offset = offsetAt(p, leftEye, leftScale) + offsetAt(p, rightEye, rightScale);
+    vec2 offset = offsetAt(p, leftEye, leftScale,1) + offsetAt(p, rightEye, rightScale,2);
     if (cheek > 0.) {
       offset += cheekOffset(p,leftCheek,1.,light);
       offset += cheekOffset(p,rightCheek,-1.,light);
@@ -250,6 +276,7 @@ export function createRenderer(gl, stats) {
   const final = pass(gl, finalFragment, { camera:0, mask:1, softened:3 });
   let browPass, lastBrows;
   const timer = gpuTimer(gl, stats);
+  const lidGains = new Float32Array(10);
   const target = gl.TEXTURE_2D;
   const textures = [0,1,2,3].map(index => {
     const tex = gl.createTexture();
@@ -359,6 +386,19 @@ export function createRenderer(gl, stats) {
           const {tip,jaw,depth,width:span} = geometry;
           gl.uniform4f(u.jaw,tip.x,tip.y,depth,.012*span);
           gl.uniform4f(u.jawAxis,jaw.x,jaw.y,2/jaw.width,1/span);
+        }
+        const side = face.left.upper ? 1 : face.right.upper ? 2 : 0;
+        gl.uniform1i(u.matchedEye,side);
+        if (side) {
+          const eye = side===1 ? face.left : face.right;
+          const angle = eye.tilt*Math.PI/180;
+          gl.uniform4fv(u.lidBasis,eye.basis);
+          gl.uniform2f(u.turn,Math.cos(angle)-1,Math.sin(angle));
+          for (let i=0;i<5;i++) {
+            lidGains[2*i] = eye.upper[i];
+            lidGains[2*i+1] = eye.lower[i];
+          }
+          gl.uniform2fv(u['lidGains[0]'],lidGains);
         }
         for (const name of ['left','right']) {
           const { x,y,radius,size,open } = face[name];

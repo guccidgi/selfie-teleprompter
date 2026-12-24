@@ -74,7 +74,7 @@ export function createPipeline({ video, canvas, overlay, settings, diagnostics:d
     d.calibration = track.calibration;
     const active = face && (face.smooth || face.cheek || face.folds || face.forehead || face.chin ||
       face.left.size !== 1 || face.right.size !== 1 ||
-      face.left.open !== 1 || face.right.open !== 1);
+      face.left.open !== 1 || face.right.open !== 1 || face.left.upper || face.right.upper);
     // Brows alone need only the original camera image under the strips.
     renderer.draw(video, active ? face : null, face?.brows, settings.brow);
     d.hasFace = !!face;

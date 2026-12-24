@@ -59,7 +59,15 @@ function measure(points, { corners, lids }, w=1, h=1) {
 }
 
 const minTargetOpen = .02, minHalfRatio = .70;
-const calibrationVersion = 3, maxSize = 1.2, maxOpen = 1.5;
+const calibrationVersion = 5, maxSize = 1.2;
+// Full eyelid gains, from the inner corner outwards. Only eye width is matched.
+const fullEyeMatch = {
+  upper: [1.6, 1.6, 1.58, 1.5, 1.3],
+  lower: [1.2, 1.2, 1.2, 1.2, 1.2],
+  tilt: 0,
+};
+const mean = values => values.reduce((a,b)=>a+b,0)/values.length;
+const clamp = (value,min,max) => Math.max(min,Math.min(max,value));
 
 // FaceLandmarker z uses the same scale as x. Keep these lengths separate
 // from the projected pixel coordinates used to position the warp.
@@ -70,7 +78,7 @@ function measure3D({raw,width,height}, side) {
       ((q.z ?? 0)-(p.z ?? 0))*width);
   }
   const span = length(EYES[side].corners), gap = length(EYES[side].lids);
-  return {width:span, height:gap, ratio:span ? gap/span : 0};
+  return {width:span, ratio:span ? gap/span : 0};
 }
 
 // Project the bridge onto the cheek-to-cheek axis in source pixels so a
@@ -82,18 +90,19 @@ function halfWidths({raw, width, height}) {
   const along = (a,b) => (b.x-a.x)*x + (b.y-a.y)*y;
   return {right:along(right,bridge),left:along(bridge,left)};
 }
+
 function sampleEyes(frame, side, target) {
-  const other = measure3D(frame,side === 'left' ? 'right' : 'left');
+  const reference = side === 'left' ? 'right' : 'left';
+  const other = measure3D(frame,reference);
   const half = halfWidths(frame);
   const halfRatio = Math.min(half.left,half.right) / Math.max(half.left,half.right);
   const widthRatio = target.width / other.width;
-  const heightRatio = target.height / other.height;
   let reason = '';
   if (!(halfRatio >= minHalfRatio)) reason = '臉太側';
   else if (!Number.isFinite(other.ratio) || other.ratio <= .09) reason = '基準眼閉合';
   else if (!(target.width > 0) || !Number.isFinite(target.ratio) || target.ratio <= minTargetOpen) reason = '被補眼量不到';
   else if (widthRatio < .5 || widthRatio > 2) reason = '寬度比超出範圍';
-  return { widthRatio, heightRatio, halfRatio, targetOpen:target.ratio, referenceOpen:other.ratio, reason };
+  return {widthRatio,halfRatio,targetOpen:target.ratio,referenceOpen:other.ratio,reason};
 }
 
 function median(values) {
@@ -103,31 +112,25 @@ function median(values) {
 }
 
 function calibrateEyes(samples) {
-  // Size changes both axes. Reserve height for it first, then allow only
-  // the remaining gain for opening. Never shrink an already larger eye.
   const widthGain = median(samples.map(s => 1/s.widthRatio));
-  const heightLimit = 1.03 * median(samples.map(s => 1/s.heightRatio));
-  const size = Math.max(1,Math.min(maxSize,widthGain,heightLimit));
-  const openGain = median(samples.map(s => s.referenceOpen/s.targetOpen));
-  const open = Math.max(1,Math.min(maxOpen,openGain,heightLimit/size));
-  return {version:calibrationVersion,count:samples.length,size,open,
+  // Match at most the reference width. Never shrink an already wider eye.
+  return {version:calibrationVersion,count:samples.length,size:clamp(widthGain,1,maxSize),
     baseline:median(samples.map(s => s.targetOpen))};
 }
 
 export function validEyeMatch(value) {
   return value?.version === calibrationVersion && Number.isInteger(value.count) && value.count > 0 &&
     Number.isFinite(value.baseline) && value.baseline > minTargetOpen &&
-    Number.isFinite(value.size) && value.size >= 1 && value.size <= maxSize &&
-    Number.isFinite(value.open) && value.open >= 1 && value.open <= maxOpen;
+    Number.isFinite(value.size) && value.size >= 1 && value.size <= maxSize;
 }
 
 // Keep calibration independent of face visibility and the transient blink ramp.
 function createEyeMatch({load, save}) {
-  let state, start, samples, appliedOpen;
+  let state, start, samples, blinkStep;
   function reset(side) {
     state = null;
     samples = [];
-    appliedOpen = undefined;
+    blinkStep = undefined;
     if (side) save?.(side,null);
   }
   function update(side, frame, now, fresh) {
@@ -141,7 +144,7 @@ function createEyeMatch({load, save}) {
       start = now;
       state = validEyeMatch(saved) ?
         { side, ...saved, state:'locked' } :
-        { side, size:1, open:1, count:0, state:'measuring' };
+        { side, size:1, count:0, state:'measuring' };
     }
     const target = frame && measure3D(frame,side);
     if (state.state === 'measuring') {
@@ -162,10 +165,11 @@ function createEyeMatch({load, save}) {
       }
     }
     if (!target || state.state !== 'locked') return;
-    const goal = target.ratio < state.baseline * .45 ? 1 : state.open;
-    appliedOpen ??= goal;
-    appliedOpen = Math.max(appliedOpen-.1, Math.min(appliedOpen+.1,goal));
-    return { size:state.size, open:appliedOpen };
+    // Fade only the lids over six frames. Blinking does not change eye width.
+    const goal = target.ratio < state.baseline * .45 ? 0 : 6;
+    blinkStep ??= goal;
+    blinkStep += Math.sign(goal-blinkStep);
+    return {size:state.size,fade:blinkStep/6};
   }
   return { update, reset, get calibration() { return state; } };
 }
@@ -188,13 +192,34 @@ function smoothEye(last, eye) {
   return next;
 }
 
-// CPU reference for the shader's inverse mapping. Keep full scale over the lids.
-export function inverseEye(p, eye, { size, open }) {
+function falloff(r,span) {
+  const t = clamp((1-r)/span,0,1);
+  return t*t*t*(10+t*(6*t-15));
+}
+
+// CPU reference for the shader's inverse mapping.
+export function inverseEye(p, eye, scale) {
+  const {size,open,upper,lower,tilt} = scale;
   const dx = p.x-eye.x, dy = p.y-eye.y;
   const distance = Math.hypot(dx,dy);
   if (distance >= eye.radius) return p;
-  const t = Math.min(1, (1 - distance / eye.radius) / .7);
-  const weight = t*t*t*(10 + t*(6*t - 15));
+  const r = distance / eye.radius, weight = falloff(r,.7);
+  if (upper) {
+    const [a,b,c,d] = scale.basis;
+    const x = dx*a+dy*b, y = dx*c+dy*d;
+    const angle = tilt*Math.PI/180, turn = falloff(r,.5);
+    const cs = (Math.cos(angle)-1)*turn, sn = Math.sin(angle)*turn;
+    const u = (x+cs*x+sn*y)*ema(1,1/size,weight);
+    const v = y+cs*y-sn*x;
+    const pos = clamp(u/eye.radius/.15+2,0,4);
+    const i = Math.min(3,Math.floor(pos)), f = pos-i;
+    const z = clamp((Math.abs(v)/eye.radius-.19)/.32,0,1);
+    const at = gains => ema(ema(gains[i],gains[i+1],f*f*(3-2*f)),gains[2],z*z*(3-2*z));
+    const t = clamp((v/eye.radius+.01)/.02,0,1);
+    const gain = ema(at(lower),at(upper),t*t*(3-2*t));
+    const h = v*ema(1,1/(size*gain),weight);
+    return {x:p.x+a*(u-x)+c*(h-y),y:p.y+b*(u-x)+d*(h-y)};
+  }
   return {
     x: p.x + dx * (1/size - 1) * weight,
     y: p.y + dy * (1/(size*open) - 1) * weight,
@@ -242,10 +267,12 @@ export function eyeScales(options, name, fixed) {
   const {split,eye=0,matchStrength=100} = options;
   const size = 1 + .25 * (split ? options[name].size : eye) / 100;
   const amount = matchStrength/100;
-  return {
-    size:fixed ? Math.min(1.4,(1+(fixed.size-1)*amount)*size) : size,
-    open:fixed ? 1+(fixed.open-1)*amount : 1 + .30 * (split ? options[name].open : 0) / 100,
-  };
+  if (!fixed) return {size,open:1+.30*(split ? options[name].open : 0)/100};
+  const blend = amount*(fixed.fade ?? 1);
+  const apply = g => 1+(g-1)*blend;
+  const upper = fullEyeMatch.upper.map(apply);
+  return {size:Math.min(1.4,(1+(fixed.size-1)*amount)*size),open:mean(upper),
+    upper,lower:fullEyeMatch.lower.map(apply),tilt:fullEyeMatch.tilt};
 }
 
 export function createTracker(store = {}) {
@@ -277,11 +304,21 @@ export function createTracker(store = {}) {
     // Depth may change even with identical projected coordinates.
     const scale = matchEyes.update(target,target && {raw,width,height},now,fresh);
     function params(name) {
-      if (!motion[name] || fresh) motion[name] = smoothEye(motion[name],eyes[name]);
+      const fixed = name===target && scale;
+      let center = eyes[name], basis;
+      if (name===target) {
+        const [a,b] = EYES[name].corners;
+        const [inner,outer] = name==='left' ? [a,b] : [b,a];
+        center = {...center,y:(raw[outer].y+raw[inner].y)*height/2};
+        const {x,y} = axis(points[inner],points[outer]);
+        const sign = name==='left' ? 1 : -1;
+        basis = [x,y,sign*y,-sign*x];
+      }
+      if (!motion[name] || fresh) motion[name] = smoothEye(motion[name],center);
       const {x,y,radius} = motion[name];
       return {
         ...measure(points,EYES[name]), x:x.filtered, y:y.filtered, radius:radius.filtered,
-        ...eyeScales(options,name,name === target && scale),
+        basis, ...eyeScales(options,name,fixed),
       };
     }
     if (options.brow) brows ??= browGeometry(points);

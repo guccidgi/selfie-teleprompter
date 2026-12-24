@@ -58,7 +58,6 @@ export function createDiagnostics(video, settings = {}) {
     eyeMatchLabel() {
       const c = d.calibration;
       if (!settings.match || c?.state !== 'locked' || c.side !== settings.side) return '';
-      if (Math.max(c.size,c.open) < 1.005) return '這一眼沒有比較小，沒有調整';
       // Show the extra compensation on top of manual enlargement, independent
       // of the short blink ramp. Tiny slider increments can be below 1%.
       const base = eyeScales(settings,c.side);
@@ -67,21 +66,23 @@ export function createDiagnostics(video, settings = {}) {
         const n = Math.round((scale-1)*100 + 1e-9);
         return !n && scale>1+1e-9 ? '<1%' : n+'%';
       };
-      return '已校正：放大 '+percent(applied.size/base.size)+'、睜開 '+percent(applied.open);
+      return '已校正：放大 '+percent(applied.size/base.size)+'、上眼皮提高 '+percent(applied.open);
     },
     eyeFields() {
       const c = settings.match && d.calibration?.side === settings.side && d.calibration;
       const locked = c?.state === 'locked';
       const last = c?.lastSample;
+      const applied = locked && d.effects?.[c.side];
       const ratio = n => Number.isFinite(n) ? n.toFixed(3) : '—';
       return {
         '校正狀態':!settings.match ? '關' : locked ? '已校正' : c?.state === 'empty' ? '無有效樣本' : '校正中',
-        '固定 size':locked ? c.size.toFixed(3) : '—', '固定 open':locked ? c.open.toFixed(3) : '—',
+        '套用 size':ratio(applied?.size),
+        '上眼瞼倍率':applied?.upper?.map(ratio).join(', ') ?? '—',
+        '下眼瞼倍率':applied?.lower?.map(ratio).join(', ') ?? '—',
         '校正樣本數':c?.count ?? 0,
         '基準睜開比':ratio(c?.baseline),
         '兩眼寬度比（被補眼／基準眼）':ratio(last?.widthRatio),
         '半臉寬比（窄側／寬側）':ratio(last?.halfRatio),
-        '兩眼睜開高度比（被補眼／基準眼）':ratio(last?.heightRatio),
         '被補眼睜開比':ratio(last?.targetOpen), '另一眼睜開比':ratio(last?.referenceOpen),
         '最近一筆是否接受':!last ? '—' : last.reason ? '否' : '是',
         '被拒原因':last?.reason || '—',
