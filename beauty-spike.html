@@ -41,15 +41,24 @@ html:has(#studio:not([hidden])) { overflow:hidden; overscroll-behavior:none }
 #studio,#preview { position:fixed; inset:0; width:100%; height:100dvh; background:black }
 #preview,#landmarks { transform:scaleX(-1); object-fit:cover }
 #landmarks { position:fixed; inset:0; width:100%; height:100dvh; pointer-events:none }
-#hud { position:absolute; z-index:2; top:calc(8px + var(--top)); left:10px; right:10px; font-variant-numeric:tabular-nums }
+#hud { position:absolute; z-index:2; top:calc(8px + var(--top)); left:10px; right:10px; font-variant-numeric:tabular-nums;
+  max-height:calc(100dvh - var(--top) - var(--bottom) - 96px); overflow-y:auto }
 #hud .row { gap:4px }
 #hud .row > * { background:#090d12d9; padding:6px 9px; border-radius:24px; font-size:13px }
 #hud .row #status { text-align:center; text-wrap:balance; font-size:12px }
 #hud .row > :not(#status) { flex:none }
 #diagnostics { width:fit-content; max-width:100%; border-radius:10px; padding:3px 7px; margin-top:3px;
   font-size:clamp(10px,2.85vw,12px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:#090d12aa }
-#diagnostic-text { padding:12px; background:#11161bf5; border-radius:12px; white-space:pre-wrap;
+#diagnostic-text,#trial-report { padding:12px; background:#11161bf5; border-radius:12px; white-space:pre-wrap;
   overflow-wrap:anywhere; overflow:auto; max-height:42dvh; -webkit-user-select:text; user-select:text }
+#trial-tools { margin-top:6px; font-size:13px }
+#trial-bar { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
+#trial-bar button,#trial-progress,#trial-results { background:#11161bef; border-radius:14px }
+#trial-bar button { padding:0 12px; color:var(--mint) }
+#trial-progress { padding:5px 8px }
+#trial-results { margin-top:5px }
+#trial-results summary { padding-left:12px; border:0; line-height:48px }
+#trial-report { font:13px/1.55 ui-monospace,monospace }
 #camera-error { background:#090d12d9; color:#ffd29c }
 #eye-notice { background:#090d12ed; color:#ffd29c; text-align:center; font-size:13px; line-height:16px; border-radius:10px }
 #fps { color:var(--mint) }
@@ -148,6 +157,17 @@ input[type=checkbox] { width:22px; height:22px; margin:0 }
     <p id="eye-notice" role="status" hidden></p>
     <p id="camera-error" role="alert"></p>
     <pre id="diagnostic-text" hidden></pre>
+    <div id="trial-tools">
+      <div id="trial-bar">
+        <button id="trial" disabled>錄影對照測試</button>
+        <span id="trial-progress" role="status"></span>
+        <button id="trial-copy" hidden>複製報告</button>
+      </div>
+      <details id="trial-results" hidden>
+        <summary>對照報告</summary>
+        <pre id="trial-report" tabindex="0"></pre>
+      </details>
+    </div>
   </div>
   <div id="dock">
     <div id="panel-wrap" hidden>

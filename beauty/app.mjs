@@ -1,15 +1,14 @@
 import { createPreview, bindCompare, diagnosticText as lines } from './preview.mjs';
 import { EYES, ema, inverseEye } from './landmarks.mjs';
 import { version } from './diagnostics.mjs';
+import { recordingOptions, runTrials } from './recording-trials.mjs';
 
 const $ = id => document.getElementById(id);
-const seconds = Number(new URLSearchParams(location.search).get('seconds'));
+const params = new URLSearchParams(location.search);
+const seconds = Number(params.get('seconds'));
 const duration = Number.isInteger(seconds) && seconds >= 1 && seconds <= 60 ? seconds : 10;
+const trialSeconds = params.get('trialSeconds') === '1' ? 1 : 8;
 $('duration').textContent = duration;
-const candidates = [
-  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
-  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
-];
 const settings = { test:{} };
 let diagnostics;
 window.addEventListener('error', event => diagnostics?.error(event.error || Error(event.message)));
@@ -110,6 +109,7 @@ for (const type of ['pointerup','pointercancel','touchend','touchcancel','blur']
 }
 function showPanel(open) {
   wrap.hidden = !open;
+  $('trial-tools').hidden = open;
   $('toggle').textContent = open ? '完成' : '調整';
   $('toggle').setAttribute('aria-expanded', open);
   focusRow(null);
@@ -126,10 +126,60 @@ bindCompare(compare, original);
 
 const canvas = $('preview'), record = $('record'), playback = $('playback');
 let pipeline, fpsTimer, countdown, timer, stats, recorder, capture, file;
+const trial = $('trial'), results = $('trial-results'), trialCopy = $('trial-copy');
+const progress = text => { $('trial-progress').textContent = text; };
+let running;
+function endTrials() {
+  if (!running) return;
+  $('smooth').value = running.smooth;
+  $('smooth').oninput();
+  $('toggle').disabled = compare.disabled = false;
+  record.disabled = trial.disabled = !!$('camera-error').textContent;
+  running = null;
+}
+trial.onclick = async () => {
+  const run = running = {
+    controller:new AbortController(), smooth:$('smooth').value, seconds:trialSeconds,
+    source:$('source').srcObject, canvas, diagnostics, progress,
+  };
+  record.disabled = trial.disabled = $('toggle').disabled = compare.disabled = true;
+  results.hidden = trialCopy.hidden = $('diagnostic-text').hidden = true;
+  $('copy-diagnostics').textContent = '複製診斷';
+  original(false);
+  $('smooth').value = '60';
+  $('smooth').oninput();
+  try {
+    const text = await runTrials(run);
+    if (running !== run) return;
+    if (!text) return progress('測試中斷');
+    $('trial-report').textContent = text;
+    results.hidden = trialCopy.hidden = false;
+    results.open = true;
+    $('trial-report').scrollTop = 0;
+    progress('7/7 已完成');
+  } catch {
+    if (running === run) progress('測試失敗，請重試');
+  } finally {
+    if (running === run) endTrials();
+  }
+};
+trialCopy.onclick = async () => {
+  const report = $('trial-report');
+  try {
+    await navigator.clipboard.writeText(report.textContent);
+    progress('已複製報告');
+  } catch {
+    results.open = true;
+    progress('請長按選取報告');
+    window.getSelection()?.selectAllChildren(report);
+  }
+};
 function show(id) {
   for (const name of ['home','studio','result']) $(name).hidden = name !== id;
 }
 function close() {
+  running?.controller.abort();
+  endTrials();
   clearInterval(fpsTimer);
   clearInterval(countdown);
   clearTimeout(timer);
@@ -143,7 +193,7 @@ function close() {
   $('eye-notice').textContent = '';
   $('eye-notice').hidden = true;
   original(false);
-  record.disabled = true;
+  record.disabled = trial.disabled = true;
   $('close').disabled = false;
   $('start').disabled = false;
   $('start').textContent = '開啟前鏡頭與麥克風';
@@ -189,6 +239,8 @@ $('copy-diagnostics').onclick = async () => {
 $('start').onclick = async () => {
   $('error').textContent = $('camera-error').textContent = '';
   $('diagnostic-text').hidden = true;
+  results.hidden = trialCopy.hidden = true;
+  progress('7 組 · 每組 '+trialSeconds+' 秒');
   $('copy-diagnostics').textContent = '複製診斷';
   $('start').disabled = true;
   $('start').textContent = '正在開啟相機與載入模型…';
@@ -222,7 +274,8 @@ $('start').onclick = async () => {
     }, 500);
   }
   function onFrame(start, end, face, since) {
-    if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = false;
+    if (running) running.onDraw?.();
+    else if (record.disabled && !recorder && !$('camera-error').textContent) record.disabled = trial.disabled = false;
     if (stats && recorder.state === 'recording') measure(start, end, face);
     missingSince = since;
     updateStatus(end);
@@ -235,7 +288,8 @@ $('start').onclick = async () => {
   }
   function onError(message) {
     $('camera-error').textContent = message;
-    record.disabled = true;
+    record.disabled = trial.disabled = true;
+    running?.controller.abort();
     if (!d.lost) d.error(Error(message));
   }
   const { pipeline:current, diagnostics:d } = createPreview({
@@ -302,15 +356,14 @@ function finish(blob, elapsed) {
 }
 
 record.onclick = () => {
-  record.disabled = $('close').disabled = true;
+  record.disabled = trial.disabled = $('close').disabled = true;
+  results.open = false;
   const fail = error => {
     diagnostics.error(error?.error || error || Error('沒有錄到影片'));
     home('錄影失敗，請確認瀏覽器支援畫布錄影，再重新開啟相機。');
   };
   try {
-    const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
-    const options = { videoBitsPerSecond:16000000 };
-    if (mimeType) options.mimeType = mimeType;
+    const options = recordingOptions();
     capture = pipeline.capture();
     recorder = new MediaRecorder(capture, options);
     const chunks = [];
@@ -319,7 +372,7 @@ record.onclick = () => {
     recorder.onerror = fail;
     recorder.onstop = () => {
       if (!chunks.length) return fail();
-      const type = chunks[0].type || recorder.mimeType || mimeType;
+      const type = chunks[0].type || recorder.mimeType || options.mimeType;
       finish(new Blob(chunks,{ type }), ((stopped ?? performance.now()) - started) / 1000);
     };
     recorder.start(1000);

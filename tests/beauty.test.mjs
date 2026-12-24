@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './mp4stats.test.mjs';
 import { createTracker, EYES, eyeScales } from '../beauty/landmarks.mjs';
 import { createDiagnostics } from '../beauty/diagnostics.mjs';
 import { readFile } from 'node:fs/promises';
@@ -143,7 +144,7 @@ async function open(mode = '') {
         window.options = options;
         window.kinds = stream.getTracks().map(t => t.kind).sort();
       }
-      start(ms) { window.timeslice = ms; super.start(ms); }
+      start(...args) { window.timeslice = args[0]; super.start(...args); }
     };
     // Count full-frame passes and local overlays separately. Count each frame once.
     const proto = WebGL2RenderingContext.prototype;
@@ -181,7 +182,8 @@ async function open(mode = '') {
       }
     };
   }, mode);
-  assert.equal((await page.goto(origin + '/beauty-spike.html?seconds=2')).status(), 200);
+  const query = mode === 'trials' ? '&trialSeconds=1' : '';
+  assert.equal((await page.goto(origin + '/beauty-spike.html?seconds=2' + query)).status(), 200);
   assert.equal(await page.evaluate(() => calls.length), 0);
   return { page, assets };
 }
@@ -777,7 +779,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v7');
+  assert.equal(d['測試頁版本'], 'beauty-spike v8');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -834,7 +836,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v7'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v8'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -1602,6 +1604,104 @@ async function textureTest() {
   await page.context().close();
 }
 
+async function recordingTrials(noManualFrame = false) {
+  const { page } = await open('trials');
+  await page.setViewportSize({width:402,height:noManualFrame ? 660 : 874});
+  await start(page);
+  await page.fill('#smooth','23');
+  await page.fill('#eye','17');
+  await page.click('#toggle');
+  const button = page.getByRole('button',{name:'錄影對照測試',exact:true});
+  assert.ok(await button.isVisible());
+  await page.evaluate(skip => {
+    const canvas = document.querySelector('#preview');
+    const capture = canvas.captureStream.bind(canvas);
+    window.captures = [];
+    window.trials = [];
+    window.manualFrames = 0;
+    window.sourceStream = document.querySelector('#source').srcObject;
+    canvas.captureStream = (...args) => {
+      const stream = capture(...args), [track] = stream.getVideoTracks();
+      captures.push({args,track});
+      if (args[0] === 0) {
+        const request = track.requestFrame?.bind(track);
+        track.requestFrame = skip ? undefined : () => { manualFrames++; request(); };
+      }
+      return stream;
+    };
+    window.MediaRecorder = class extends MediaRecorder {
+      start(...args) {
+        const [track] = this.stream.getVideoTracks();
+        trials.push({args,track,rate:options.videoBitsPerSecond,type:options.mimeType,
+          ready:__beauty.diagnostics()['空結果次數'] > 0,
+          camera:!captures.some(c => c.track === track),audio:this.stream.getAudioTracks().length,
+          progress:document.querySelector('#trial-progress').innerText,
+          smooth:document.querySelector('#smooth').value,eye:document.querySelector('#eye').value});
+        super.start(...args);
+      }
+    };
+  },noManualFrame);
+  await button.tap();
+  assert.ok(await button.isDisabled() && await page.isDisabled('#record'));
+  await page.locator('#trial-report').filter({hasText:/G\. /}).waitFor({timeout:60000});
+  const report = await page.innerText('#trial-report');
+  assert.ok(report.startsWith('beauty-spike v8 · '+await page.evaluate(() => navigator.userAgent)));
+  const sections = report.split(/\n\n(?=[A-G]\. )/).slice(1);
+  assert.equal(sections.length,7,report);
+  for (const [i,section] of sections.entries()) {
+    assert.equal(section[0],'ABCDEFG'[i]);
+    if (i===5 && noManualFrame) {
+      assert.match(section,/不支援/);
+      continue;
+    }
+    assert.match(section,/draw 次數: [1-9]/);
+    assert.match(section,/rVFC 回呼數: [1-9]/);
+    assert.match(section,/Blob 大小 \(bytes\): [1-9]/);
+    assert.match(section,/Blob type: video\//);
+    assert.match(section,/recorder error: 無/);
+    if (/Blob type: video\/mp4/.test(section)) {
+      assert.match(section,/影像 sample 數: [1-9]/);
+      assert.match(section,/直方圖/);
+    } else assert.match(section,/非 MP4，略過解析/);
+  }
+  const info = await page.evaluate(() => ({
+    rates:captures.map(c => c.args), starts:trials.map(t => t.args),
+    raw:trials.filter(t => t.camera).length, last:trials.at(-1).camera,
+    settings:trials.every(t => t.ready && t.smooth==='60' && t.eye==='17' && t.audio===1 &&
+      t.type===trials[0].type && t.rate===16000000),
+    positions:trials.map(t => t.progress.split(' ')[0]),
+    tracks:new Set(trials.map(t => t.track)).size,
+    stopped:[...captures,...trials].every(t => t.track.readyState==='ended'),
+    alive:sourceStream===document.querySelector('#source').srcObject &&
+      sourceStream.getTracks().every(t => t.readyState==='live'),
+    manualFrames,draws,
+  }));
+  assert.deepEqual(info.rates,[[30],[30],[],[],[60],[0]]);
+  assert.deepEqual(info.starts,noManualFrame ? [[1000],[],[1000],[],[],[1000]] :
+    [[1000],[],[1000],[],[],[],[1000]]);
+  assert.deepEqual(info.positions,(noManualFrame ? [1,2,3,4,5,7] : [1,2,3,4,5,6,7]).map(n => n+'/7'));
+  assert.ok(info.settings && info.stopped && info.alive && info.last && info.raw===1);
+  assert.equal(info.tracks,info.starts.length);
+  assert.equal(info.manualFrames,noManualFrame ? 0 : Number(sections[5].match(/draw 次數: (\d+)/)[1]));
+  assert.equal(await page.inputValue('#smooth'),'23');
+  assert.equal(await page.inputValue('#eye'),'17');
+  assert.ok(await page.isVisible('#preview') && await page.isEnabled('#record'));
+  await page.waitForFunction(n => draws > n+2,info.draws);
+  await shot(page,'trial-results');
+  const copy = page.getByRole('button',{name:'複製報告',exact:true});
+  await copy.tap();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),report);
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error('Denied'); }; });
+  await copy.tap();
+  await page.locator('#trial-progress').filter({hasText:'長按'}).waitFor();
+  assert.equal(await page.locator('#trial-report').evaluate(el => getComputedStyle(el).userSelect),'text');
+  await page.tap('#record');
+  await page.locator('#report').filter({ hasText:/回放尺寸: [1-9]/ }).waitFor();
+  assert.match(await page.innerText('#report'),/美膚: 23/);
+  await page.context().close();
+  console.log('通過：七組錄影對照、釋放影像軌、複製與手動選取、預覽與一般錄影', noManualFrame ? '跳過 F' : '含 F');
+}
+
 async function cameraTest() {
   const { page, assets } = await open();
   await math(page);
@@ -1651,7 +1751,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v7');
+  assert.equal(fields['測試頁版本'],'beauty-spike v8');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -1691,6 +1791,8 @@ try {
   await loopTests();
   await inferenceTests();
   await cameraTest();
+  await recordingTrials();
+  await recordingTrials(true);
   await textureTest();
   console.log('通過：紋理、雙眼與單眼形變、按住看原圖、美膚遮罩與無臉還原');
   // Isolate the frame comparison from earlier WebGL workloads in Chromium's shared GPU process.

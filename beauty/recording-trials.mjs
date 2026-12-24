@@ -1,0 +1,157 @@
+import { mp4Stats } from './mp4stats.mjs';
+import { version } from './diagnostics.mjs';
+
+const candidates = [
+  'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=hvc1,mp4a', 'video/mp4',
+  'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
+];
+export function recordingOptions() {
+  const mimeType = candidates.find(type => MediaRecorder.isTypeSupported?.(type));
+  const options = { videoBitsPerSecond:16000000 };
+  if (mimeType) options.mimeType = mimeType;
+  return options;
+}
+
+// An empty argument list differs from a frame rate of zero (manual delivery).
+const variants = [
+  ['A',[30],[1000]], ['B',[30],[]],
+  ['C',[],[1000]],   ['D',[],[]],
+  ['E',[60],[]],     ['F',[0],[]],
+  ['G',null,[1000]],
+];
+
+async function take(run, rate, slice) {
+  const {canvas, source, diagnostics:d, seconds, controller:{signal}} = run;
+  const result = {draws:0, callbacks:0, elapsed:0, error:'無'};
+  const chunks = [];
+  let track, recorder, timer, timeout, cancel, start;
+  // Freeze both counters when stop is requested, before the encoder drains.
+  function snapshot() {
+    run.onDraw = null;
+    if (!start) return;
+    result.elapsed = (performance.now()-start.time)/1000;
+    result.draws = d.frames-start.frames;
+    result.callbacks = d.callbacks-start.callbacks;
+    start = null;
+  }
+  try {
+    track = rate ? canvas.captureStream(...rate).getVideoTracks()[0] : source.getVideoTracks()[0].clone();
+    if (rate?.[0] === 0 && typeof track.requestFrame !== 'function') {
+      result.message = '不支援 requestFrame，略過';
+      return result;
+    }
+    // Only the new video track belongs to this take. Borrow the live microphone.
+    const stream = new MediaStream([track,...source.getAudioTracks()]);
+    const options = recordingOptions();
+    recorder = new MediaRecorder(stream,options);
+    await new Promise((resolve,reject) => {
+      cancel = resolve;
+      signal.addEventListener('abort',cancel,{once:true});
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.onerror = () => {
+        result.error = '有';
+        snapshot();
+        // A final dataavailable and stop can still follow an error.
+      };
+      recorder.onstop = resolve;
+      recorder.start(...slice);
+      start = {time:performance.now(), frames:d.frames, callbacks:d.callbacks};
+      if (rate?.[0] === 0) {
+        run.onDraw = () => {
+          try { track.requestFrame(); }
+          catch {
+            result.message = '不支援 requestFrame，略過';
+            resolve();
+          }
+        };
+      }
+      timer = setTimeout(() => {
+        snapshot();
+        try { if (recorder.state !== 'inactive') recorder.stop(); }
+        catch (error) { reject(error); }
+      },seconds*1000);
+      timeout = setTimeout(() => {
+        result.error = '等待停止逾時';
+        resolve();
+      },seconds*1000+5000);
+    });
+    if (!signal.aborted && !result.message) {
+      const type = chunks[0]?.type || recorder.mimeType || options.mimeType;
+      result.blob = new Blob(chunks,{type});
+    }
+  } catch {
+    if (!track) result.message = '不支援這種影像擷取方式';
+    else result.error = '有（建立、啟動或停止失敗）';
+  } finally {
+    snapshot();
+    clearTimeout(timer);
+    clearTimeout(timeout);
+    if (cancel) signal.removeEventListener('abort',cancel);
+    if (recorder) {
+      recorder.onstop = recorder.onerror = recorder.ondataavailable = null;
+      try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* Already stopped. */ }
+    }
+    track?.stop();
+  }
+  return result;
+}
+
+const fixed = n => Number.isFinite(n) ? n.toFixed(3) : '未提供';
+function timing(stats, elapsed) {
+  if (stats.message) return stats.message;
+  const {samples,timeline,endSeconds,fps,histogram,anomalies} = stats;
+  const invalid = anomalies.map(a => '#'+a.sample+' @ '+fixed(a.at)+'s ('+fixed(a.duration)+'s)');
+  return [
+    '影像 sample 數: '+samples+' · fragment 數: '+stats.fragments,
+    '解碼時間軸 (秒): '+fixed(timeline[0])+' → '+fixed(endSeconds),
+    '平均 fps（時間軸）: '+fixed(fps)+' · 平均 fps（實錄）: '+fixed(samples/elapsed),
+    'mvhd (秒): '+fixed(stats.mvhdSeconds)+' · mdhd (秒): '+fixed(stats.mdhdSeconds),
+    '相鄰間隔直方圖（前 8）: '+(histogram.map(([ms,n]) => ms+'ms × '+n).join('、') || '無'),
+    '> 50ms: '+stats.over50+' · > 80ms: '+stats.over80+' · 最大: '+fixed(stats.maxMs)+'ms',
+    '異常 duration 數: '+anomalies.length+(invalid.length ? '\n'+invalid.join('、') : ''),
+  ].join('\n');
+}
+
+async function section(run, [name,rate,slice]) {
+  const {draws,callbacks,elapsed,error,blob,message} = await take(run,rate,slice);
+  const path = rate ? 'captureStream('+rate+')'+(name==='F' ? ' + requestFrame()' : '') : '相機原始串流';
+  return [
+    name+'. '+path+' + start('+slice+')',
+    '實錄秒數: '+fixed(elapsed)+' · draw 次數: '+draws+' · rVFC 回呼數: '+callbacks,
+    'Blob 大小 (bytes): '+(blob?.size || 0)+' · Blob type: '+(blob?.type || '無'),
+    'recorder error: '+error,
+    message || (blob?.size ? timing(await mp4Stats(blob),elapsed) : '沒有錄到影片'),
+  ].join('\n');
+}
+
+export async function runTrials(run) {
+  const {signal} = run.controller;
+  const report = [version+' · '+navigator.userAgent];
+  // Keep first-use inference and shader compilation out of A's measured window.
+  run.progress('1/7 A · 美膚準備中');
+  const d = run.diagnostics, before = d.found+d.empty;
+  await new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort',finish);
+      run.onDraw = null;
+      resolve();
+    };
+    const timeout = setTimeout(finish,4000);
+    signal.addEventListener('abort',finish,{once:true});
+    run.onDraw = () => { if (d.found+d.empty > before) finish(); };
+  });
+  if (signal.aborted) return;
+  for (const [i,variant] of variants.entries()) {
+    const label = (i+1)+'/'+variants.length+' '+variant[0];
+    run.progress(label+' · 錄影中');
+    report.push(await section(run,variant));
+    if (signal.aborted) return;
+    if (i+1 < variants.length) {
+      run.progress(label+' · 休息中');
+      await new Promise(resolve => setTimeout(resolve,1000));
+      if (signal.aborted) return;
+    }
+  }
+  return report.join('\n\n');
+}
