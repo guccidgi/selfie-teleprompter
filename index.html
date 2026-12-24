@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="x-dns-prefetch-control" content="off">
-<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob:; media-src 'self' blob:; img-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: https://api.github.com; media-src 'self' blob:; img-src 'self' data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -87,6 +87,32 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px }
 .tools button { padding: 0 4px; gap: 6px; font-size: 15px }
 .tools svg { width: 19px; height: 19px; color: var(--mint) }
+.tools:has(#sync:not([hidden])) { grid-template-columns: 1.4fr 1fr 1fr .85fr }
+#sync { background: #172a28; color: var(--mint) }
+#github summary {
+  display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer;
+  color: #d3dadd; font-size: 14px; white-space: nowrap;
+}
+#github summary::-webkit-details-marker { display: none }
+#github summary::before {
+  content: ''; width: 7px; height: 7px; margin: 0 5px 0 2px; border: solid var(--mint);
+  border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+#github[open] summary::before { transform: rotate(45deg) }
+#github-status { margin-left: auto; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
+#github-status.warning { color: #ffd29c }
+#github[open] summary { flex-wrap: wrap; padding-block: 10px }
+#github[open] #github-status { white-space: normal }
+#github:not([open]) #github-settings { display: none }
+#github-settings { background: #161a1f; border-radius: 16px; padding: 14px; font-size: 14px }
+#github-settings input {
+  display: block; width: 100%; padding: 0 10px; margin-top: 4px; font-size: 16px;
+  background: #0b0e11; color: inherit; border: 1px solid #39434c; border-radius: 10px;
+  user-select: text; -webkit-user-select: text; cursor: text;
+}
+#github-source { margin-bottom: 12px }
+#github-settings p { font-size: 12px; color: var(--muted); margin: 6px 0 14px }
+#github-save { flex: 1; background: #204039; color: var(--mint) }
 #notice { margin-top: 12px; color: var(--mint); font-size: 15px; overflow-wrap: anywhere }
 #notice:empty { display: none }
 #notice.warning { color: #ffd29c }
@@ -315,7 +341,22 @@ dialog button { flex: 1 }
         <input hidden type="file" id="import-file" multiple accept=".txt,.md,.markdown,text/plain,text/markdown">
         <button id="paste"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="5" rx="2"/><path d="M8 5H5v16h14V5h-3M9 13h6m-6 4h4"/></svg>貼上</button>
         <button id="new"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>新增</button>
+        <button id="sync" hidden>同步</button>
       </div>
+      <details id="github">
+        <summary><span>從 GitHub 自動抓稿（選用）</span><span id="github-status" role="status"></span></summary>
+        <div id="github-settings">
+          <label for="github-source">稿子來源</label>
+          <input id="github-source" placeholder="帳號/repo 或 帳號/repo/資料夾" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <label for="github-token">金鑰（私人 repo 才需要）</label>
+          <input id="github-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="github-note">
+          <p id="github-note">只需要唯讀 Contents 權限，只會送到 api.github.com</p>
+          <div class="row">
+            <button id="github-save">儲存並同步</button>
+            <button id="github-disable">停用</button>
+          </div>
+        </div>
+      </details>
       <p id="notice" role="status"></p>
     </div>
     <div class="editor">
@@ -490,7 +531,7 @@ function loadScripts() {
   unreadable = true;
   return [createScript()];
 }
-const scripts = loadScripts();
+let scripts = loadScripts();
 const currentId = read('current', '');
 let selected = scripts.find(item => item.id === currentId) || scripts[0];
 let unsaved = false;
@@ -529,7 +570,7 @@ function updateCard(card, item) {
   card.querySelector('.delete').setAttribute('aria-label', '刪除「' + name + '」');
   if (item === selected) $('count').textContent = count;
 }
-function renderLibrary() {
+function renderLibrary(reveal = true) {
   const pending = pendingScripts();
   $('pending').textContent = '待錄 ' + pending.length + ' 篇';
   const cards = pending.concat(scripts.filter(item => item.recorded)).map(entry => {
@@ -547,7 +588,7 @@ function renderLibrary() {
     return card;
   });
   library.replaceChildren(...cards);
-  library.querySelector('[aria-current]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (reveal) library.querySelector('[aria-current]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function selectScript(item, message, warning) {
   selected = item;
@@ -590,10 +631,11 @@ function confirmDelete(item) {
   $('delete-title').textContent = item.title.trim() || untitled;
   $('confirm-delete').onclick = () => {
     dialog.close();
-    const index = scripts.indexOf(item);
-    scripts.splice(index, 1);
+    const index = scripts.findIndex(entry => entry.id === item.id);
+    if (index < 0) return; // A sync may have removed this blank draft while the dialog was open.
+    const [removed] = scripts.splice(index, 1);
     if (!scripts.length) scripts.push(createScript());
-    selectScript(item === selected ? scripts[index] || scripts[index - 1] : selected);
+    selectScript(removed === selected ? scripts[index] || scripts[index - 1] : selected);
   };
   dialog.showModal();
 }
@@ -659,6 +701,188 @@ $('import-file').onchange = async event => {
   }
   selectScript(last, '已匯入 ' + imported.length + ' 篇。' + errors.join(' '), errors.length > 0);
 };
+
+// GitHub is opt-in. Keep the browser fetch for this fixed API endpoint only:
+// loading the beauty module later restricts its own global fetch to this origin.
+const github = (() => {
+  const request = window.fetch.bind(window);
+  const source = $('github-source'), token = $('github-token'), status = $('github-status');
+  const storageError = '無法儲存，請檢查瀏覽器的儲存空間';
+  const notFolder = '這個路徑不是資料夾';
+  const offline = '目前離線，沿用手機裡的稿子';
+  const limited = 'GitHub 暫時限制連線，稍後再試';
+  const errors = {
+    404:'找不到這個 repo 或資料夾；私人 repo 需要金鑰',
+    401:'金鑰無效或過期', 403:limited, 429:limited,
+  };
+  let config, controller;
+
+  function report(text, warning = false) {
+    status.textContent = text;
+    status.classList.toggle('warning',warning);
+  }
+  function parse(input) {
+    if (!input || typeof input !== 'string' || /[?#\\\x00-\x1f]/.test(input)) return;
+    const prefix = /^https:\/\/github\.com\//i;
+    const isUrl = prefix.test(input);
+    let parts = input.replace(prefix,'').replace(/\/$/,'').split('/');
+    if (isUrl) {
+      try { parts = parts.map(decodeURIComponent); }
+      catch { return; }
+    }
+    if (parts.length<2 || parts.some(p=>!p.trim() || p==='.' || p==='..' || /[\/\\\x00-\x1f]/.test(p))) return;
+    const [owner,repo,...path] = parts;
+    if (!/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(owner) || !/^[\w.-]{1,100}$/.test(repo)) return;
+    let ref = '';
+    if (isUrl && path.length) {
+      if (path.shift()!=='tree' || !path.length) return;
+      ref = path.shift();
+      if (/[\s~^:?*\[]/.test(ref) || ref.includes('..')) return;
+    }
+    return {source:input, ref, owner, repo, path, lastSync:0};
+  }
+  function write(c) {
+    const {source,ref,lastSync} = c;
+    return save('github',JSON.stringify({source,ref,lastSync}));
+  }
+  try {
+    const saved = JSON.parse(read('github','null'));
+    config = parse(saved?.source);
+    if (config && Number.isFinite(saved.lastSync)) config.lastSync = saved.lastSync;
+  } catch { /* Ignore invalid settings without making a request. */ }
+  function showConfig() {
+    $('sync').hidden = !config;
+    source.value = config?.source || '';
+    token.value = '';
+    token.placeholder = config && read('githubToken','') ? '已儲存' : '';
+  }
+  showConfig();
+
+  function unusedDraft(item) {
+    return (item.title === '' || item.title === untitled) && item.text === '' &&
+      item.recorded === false && item.recordCount === 0 && !item.lastRecordedAt && !item.source;
+  }
+
+  // Prepare a complete batch before touching any cards. Reserve exact paths
+  // first so matching by title cannot claim another file from this listing.
+  function merge(changes, paths) {
+    if (!changes.length) return true;
+    const next = scripts.slice();
+    for (const change of changes) {
+      let i = next.findIndex(item=>item.source===change.source);
+      if (i<0) i = next.findIndex(item=>item.title===change.title && !paths.has(item.source));
+      if (i<0) next.push({...createScript(),...change});
+      else next[i] = {...next[i],...change,updated:Date.now()};
+    }
+    // New files are appended in filename order. An update or title match alone adds none.
+    const firstNew = next[scripts.length];
+    const merged = firstNew ? next.filter(item => !unusedDraft(item)) : next;
+    if (unreadable || !save('scripts',JSON.stringify(merged))) return false;
+    scripts = merged;
+    const current = scripts.find(item => item.id === selected.id);
+    if (current !== selected) {
+      selected = current || firstNew;
+      title.value = selected.title;
+      script.value = selected.text;
+      if (!current) save('current',selected.id);
+    }
+    renderLibrary(!current); // Only reveal a new selection, never scroll away from ongoing edits.
+    return true;
+  }
+  function cancel() {
+    if (controller) {
+      controller.abort();
+      controller = null;
+      report('同步已中止');
+    }
+  }
+  async function sync(force = false) {
+    if (!config || phase!=='home' || $('home').hidden) return;
+    if (!force && controller) return; // pageshow and visibilitychange can arrive together.
+    const c = config;
+    const age = Date.now()-c.lastSync;
+    if (!force && c.lastSync && age>=0 && age<60000) {
+      if (!status.textContent) report('已同步 · 剛剛');
+      return;
+    }
+    cancel();
+    controller = new AbortController();
+    const {signal} = controller;
+    report('同步中…');
+    const key = read('githubToken','');
+    const base = 'https://api.github.com/repos/'+c.owner+'/'+c.repo+'/contents';
+    const folder = 'github:'+[c.owner,c.repo,...c.path].join('/')+'/';
+    async function get(name) {
+      const path = name ? [...c.path,name] : c.path;
+      const url = base + path.map(p=>'/'+encodeURIComponent(p)).join('') +
+        (c.ref ? '?ref='+encodeURIComponent(c.ref) : '');
+      const headers = {Accept:name ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'};
+      if (key) headers.Authorization = 'Bearer '+key;
+      const response = await request(url,{headers,signal,referrerPolicy:'no-referrer',
+        credentials:'omit',redirect:'error',cache:'no-store'});
+      if (!response.ok) throw response.status;
+      return name ? response.text() : response.json();
+    }
+    try {
+      const list = await get();
+      if (signal.aborted) return;
+      if (!Array.isArray(list)) return report(notFolder,true);
+      const files = list.filter(f=>f?.type==='file' && Number.isInteger(f.size) && f.size>=0 &&
+        f.size<=200*1024 && typeof f.sha==='string' && f.sha && typeof f.name==='string' &&
+        /^[^/\\]+\.(txt|md|markdown)$/i.test(f.name) && !/^readme\.(txt|md|markdown)$/i.test(f.name))
+        .sort((a,b)=>a.name.localeCompare(b.name,'zh-TW')).slice(0,100);
+      const changes = [];
+      let skipped = list.length-files.length;
+      for (const {name,sha} of files) {
+        const source = folder+name;
+        if (scripts.some(s=>s.source===source && s.sha===sha)) continue;
+        const raw = await get(name);
+        if (signal.aborted) return;
+        const text = cleanScript(raw);
+        if (!text) { skipped++; continue; }
+        changes.push({source,sha,title:name.replace(/\.[^.]+$/,''),text});
+      }
+      if (!merge(changes,new Set(files.map(f=>folder+f.name)))) return report(storageError,true);
+      const now = new Date();
+      c.lastSync = now.getTime();
+      if (!write(c)) return report(storageError,true);
+      const time = pad(now.getHours())+':'+pad(now.getMinutes());
+      report('已同步 '+(list.length-skipped)+' 篇 · '+(skipped ? '略過 '+skipped+' 個' : time));
+    } catch (error) {
+      if (!signal.aborted) report(error instanceof SyntaxError ? notFolder : errors[error] || offline,true);
+    } finally {
+      if (!signal.aborted) controller = null;
+    }
+  }
+  $('github-save').onclick = () => {
+    cancel();
+    const next = parse(source.value.trim());
+    if (!next) return report('格式錯誤，請輸入帳號/repo、資料夾路徑或 GitHub 網址',true);
+    if (next.source===config?.source) next.lastSync = config.lastSync;
+    const key = token.value.trim();
+    if (!write(next)) return report(storageError,true);
+    if (key && !save('githubToken',key)) {
+      if (config) write(config);
+      else try { localStorage.removeItem('tp.github'); } catch { /* Storage unavailable. */ }
+      return report(storageError,true);
+    }
+    config = next;
+    showConfig();
+    sync(true);
+  };
+  $('sync').onclick = () => sync(true);
+  $('github-disable').onclick = () => {
+    cancel();
+    config = null;
+    showConfig();
+    try {
+      localStorage.removeItem('tp.githubToken');
+      localStorage.removeItem('tp.github');
+      report('已停用');
+    } catch { report(storageError,true); }
+  };
+  return {enter:()=>sync(),cancel};
+})();
 
 // Settings
 const limits = { speed: [120, 480, 240], font: [20, 64, 30], dim: [30, 80, 50] };
@@ -1211,6 +1435,7 @@ $('confirm-retake').onclick = () => { $('confirm').close(); retake(); };
 
 // UI
 function show(screen) {
+  if (screen !== 'home') github.cancel();
   for (const id of ['home', 'camera', 'result']) $(id).hidden = id !== screen;
 }
 let progressFade, hintTimer;
@@ -1300,6 +1525,7 @@ $('to-script').onclick = () => {
   setPhase('home');
   show('home');
   renderLibrary();
+  github.enter();
 };
 function nextScript() {
   const fromResult = phase === 'result';
@@ -1310,6 +1536,7 @@ function nextScript() {
     setPhase('home');
     renderLibrary();
     notice('都拍完了');
+    github.enter();
     return;
   }
   selectScript(next);
@@ -1335,8 +1562,11 @@ document.addEventListener('visibilitychange', () => {
     }
     stop();
   } else if (phase === 'ready') requestWake();
+  else if (phase === 'home' && document.visibilityState === 'visible') github.enter();
 });
+window.addEventListener('pageshow', github.enter);
 window.addEventListener('pagehide', () => {
+  github.cancel();
   if (phase === 'recording') stop();
   if (phase !== 'stopping' && !$('camera').hidden) {
     releaseCamera();

@@ -78,6 +78,22 @@
 
 匯入後的稿子與設定只存在這台手機目前使用的瀏覽器裡。手機上的編輯不會寫回雲端原檔。從主畫面圖示開啟的版本與瀏覽器分頁的儲存空間是分開的，請在平常用來拍攝的版本匯入。
 
+## 從 GitHub 自動抓稿（選用）
+
+在電腦上把每篇稿子存成一個 UTF-8 文字檔，推到同一個 GitHub 資料夾。建議用 `01.md`、`02.md` 這類檔名安排順序。公開 repo 的稿子任何人都能讀取，請勿放入個資或金鑰。
+
+1. 在手機首頁展開「從 GitHub 自動抓稿（選用）」。在「稿子來源」填入 `octo-demo/scripts` 或 `octo-demo/scripts/drafts`，換成你的帳號、repo 和資料夾。也可貼上 repo 網址，或像 `https://github.com/octo-demo/scripts/tree/main/drafts` 的資料夾網址。未指定分支時使用預設分支，指定的分支名稱不能含斜線。
+2. **公開 repo** 留空金鑰即可。**私人 repo** 請依 [GitHub 金鑰建立說明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) 建立 fine-grained personal access token。選「Only select repositories」，只勾稿子所在的 repo，將 [Contents 權限](https://docs.github.com/en/rest/repos/contents#get-repository-content) 設為 Read-only。把金鑰貼進手機的金鑰欄。
+3. 按「儲存並同步」。之後每次開啟提詞機或從拍攝回首頁都會檢查新稿。停在首頁時，從背景回到前景也會自動同步。距上次成功同步不到 60 秒會跳過，想立即更新就按工具列的「同步」。進入拍攝會中止尚未完成的同步，拍攝期間不抓稿。
+
+每次只讀指定目錄這一層的 `.txt`、`.md`、`.markdown`，每檔最多 200 KB，依檔名排序後最多取 100 個，沿用匯入時的文字清理規則。`README.md`、`README.txt` 和 `README.markdown` 會略過，檔名不分大小寫，並和空稿等項目一起計入略過數。
+
+新增稿放在清單後面，已錄稿仍排在未錄稿後面。只有這次有新增稿子時，才會移除沒有來源、從未錄過的空白未命名稿。若目前選中的是被移除的空白稿，會改選這批新增的第一篇，其餘情況保留目前選稿。
+
+同步先比對來源路徑，沒有對應稿子時，會用檔名去掉副檔名後的標題認領同名稿。遠端檔案沒變時保留手機上的修改，**遠端有新版時會覆蓋手機上的標題和內文**。遠端刪檔或下載失敗都會保留本機稿子。已錄標記、次數和時間只存在手機，不會傳回 GitHub。
+
+未設定時頁面不會發出外部請求。啟用後，抓稿只連線到 `api.github.com`。來源與同步時間存於 `tp.github`，金鑰另存在目前瀏覽器的 `tp.githubToken`，請只在信任的裝置上使用。金鑰欄顯示「已儲存」時，留空會沿用原金鑰。按「停用」會中止同步、清除來源與金鑰，已下載的稿子會保留。
+
 ## 限制
 
 - 真機需要 HTTPS。解析度、錄影格式和分享功能取決於裝置與瀏覽器。網頁無法直接用藍牙自拍遙控器或手機音量鍵控制錄影。
@@ -123,11 +139,11 @@
 
 效果和特徵點顯示全關時略過推論。開啟後，只有推論輸入會縮小到長邊最多 480 px，預覽與錄影仍維持相機尺寸。推論慢時會自動降低頻率，繪製沿用最近的特徵點。「沒偵測到臉的格數」包含沒有可用特徵點的原圖格，請搭配「推論次數」判讀。
 
-套件、Wasm 與模型均從本站的 `vendor/mediapipe/` 載入。套件為 npm 的 `@mediapipe/tasks-vision` 1.5.0（[Apache-2.0](./vendor/mediapipe/LICENSE)），模型為 Google MediaPipe Face Landmarker float16 v1，見[來源說明](./vendor/mediapipe/README.txt)。正式頁和測試頁都限制連線為同源，阻擋套件的外部使用紀錄請求。
+套件、Wasm 與模型均從本站的 `vendor/mediapipe/` 載入。套件為 npm 的 `@mediapipe/tasks-vision` 1.5.0（[Apache-2.0](./vendor/mediapipe/LICENSE)），模型為 Google MediaPipe Face Landmarker float16 v1，見[來源說明](./vendor/mediapipe/README.txt)。正式頁和測試頁的美顏模組都限制為同源請求，阻擋套件的外部使用紀錄。只有正式頁的選用抓稿功能可連線至 GitHub API。測試用 Playwright 攔截並模擬 API 回應，無須真實 repo 或金鑰。
 
 ## 待辦
 
 - 在 iPhone Safari 真機展開與收起網址列，確認兩排控制項留出的取景範圍、設定分頁的操作空間，以及倒數和錄影時的調速鍵位置。試拍含導演提示的多篇短稿，確認系統分享與下載的檔名、接拍和複製紀錄。
 - 測試頁已在 iPhone Safari 確認找得到臉、30 fps 與美膚效果。正式頁整合後仍需在同一裝置連拍，確認提詞捲動時的流暢度、單眼左右方向、原圖對照、回放聲音與成片方向。
 - 大小眼已改用自動量眼寬和固定眼瞼曲線。待 iPhone Safari 實機試錄一分鐘，回放確認不同強度下的上下眼皮位置，以及眨眼、低頭念稿和轉頭時的自然度。
-- Android 的稿子來源：現有「匯入稿子」已能從系統檔案選單挑 Google 雲端硬碟的檔；是否做直接登入 Google 雲端硬碟並自動列出稿子，排在美顏之後再評估。
+- 已支援從 GitHub 自動抓稿。待手機實測在電腦推送新稿後，重新開啟與回首頁的同步流程。Android 仍可用「匯入稿子」從系統檔案選單挑 Google 雲端硬碟的檔案，直接登入雲端硬碟的需求另行評估。

@@ -54,6 +54,8 @@ async function openPage(mode = 'share', assets = []) {
   page.setDefaultTimeout(['beauty','debug'].includes(mode) ? 30000 : 10000);
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => {
+    if (mode === 'github' && m.location().url.startsWith('https://api.github.com/') &&
+        m.text().startsWith('Failed to load resource:')) return; // Simulated HTTP and offline failures.
     if (mode === 'missing' && m.location().url.endsWith('.task') && m.text().includes('404')) return;
     if (m.type() === 'error') errors.push(m.text());
   });
@@ -108,7 +110,7 @@ async function openPage(mode = 'share', assets = []) {
         return super.stop();
       }
     };
-    if (['paste','queue','debug'].includes(mode)) Object.defineProperty(navigator, 'clipboard', { value: {
+    if (['paste','queue','debug','github'].includes(mode)) Object.defineProperty(navigator, 'clipboard', { value: {
       async writeText(text) {
         if (log.denyCopy) throw new DOMException('Denied', 'NotAllowedError');
         log.clipboard = text;
@@ -121,7 +123,7 @@ async function openPage(mode = 'share', assets = []) {
     if (mode === 'insecure') Object.defineProperty(window, 'isSecureContext', { value: false });
     if (mode === 'unsupported') window.MediaRecorder = undefined;
   }, mode);
-  const response = await page.goto(origin + (mode === 'share' ? '/' : '/?countdown=1') + (mode === 'debug' ? '&debug=1' : ''));
+  const response = await page.goto(origin + (mode === 'share' ? '/' : '/?countdown=1') + (['debug','github'].includes(mode) ? '&debug=1' : ''));
   assert.equal(response.status(), 200, '無法開啟 index.html');
   await page.locator('textarea#script').waitFor();
   assert.ok(await page.isVisible('button#go'));
@@ -1161,6 +1163,372 @@ async function editor(page, count, title, text) {
   assert.equal(await page.inputValue('#script'), text);
 }
 
+
+const githubRoot = 'https://api.github.com/repos/octo-demo/scripts/contents';
+const githubFile = (name,sha='abc',size=20) => ({type:'file',name,sha,size});
+async function githubPage() {
+  const page = await openPage('github');
+  const calls = [], messages = [];
+  const mock = { listing:[], raw:{}, calls, messages, page };
+  page.on('console', m => messages.push(m.text()));
+  await page.route('https://api.github.com/**',async route => {
+    const req = route.request(), headers = await req.allHeaders();
+    const name = decodeURIComponent(new URL(req.url()).pathname.split('/').at(-1));
+    const raw = headers.accept === 'application/vnd.github.raw+json';
+    calls.push({url:req.url(),method:req.method(),headers});
+    if (mock.pause) await mock.pause;
+    const data = raw ? mock.raw[name] : mock.listing;
+    if (data === 'offline') return route.abort('internetdisconnected');
+    const options = {headers:{'access-control-allow-origin':'*'}};
+    if (typeof data === 'number') return route.fulfill({...options,status:data,body:'ignored'});
+    return route.fulfill({...options,...(raw || typeof data==='string' ? {body:data ?? ''} : {json:data})});
+  });
+  mock.status = re => page.locator('#github-status').filter({hasText:re}).waitFor();
+  mock.save = async (source,token='') => {
+    if (await page.isHidden('#github-source')) await page.tap('#github summary');
+    await page.fill('#github-source',source);
+    await page.fill('#github-token',token);
+    await page.getByRole('button',{name:'儲存並同步'}).tap();
+  };
+  return mock;
+}
+
+async function githubForeground() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  const start = Date.now()-180000;
+  await page.clock.setFixedTime(start);
+  await save('octo-demo/scripts');
+  await status(/已同步 0 篇/);
+  mock.listing = [githubFile('A.md')];
+  mock.raw['A.md'] = '甲';
+  await visibility(page,'hidden');
+  await page.clock.setFixedTime(start+61000);
+  assert.equal(calls.length,1);
+  await visibility(page,'visible');
+  await status(/已同步 1 篇/);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot,githubRoot+'/A.md']);
+  await visibility(page,'hidden');
+  await page.clock.setFixedTime(start+120000);
+  await visibility(page,'visible');
+  await camera(page);
+  assert.equal(calls.length,3,'上次同步後 59 秒回到前景應略過');
+  await visibility(page,'hidden');
+  await page.clock.setFixedTime(start+180000);
+  await visibility(page,'visible');
+  await page.waitForFunction(()=>log.locks.length===2);
+  assert.equal(calls.length,3,'相機回到前景不能抓稿');
+  await page.tap('#to-script');
+  await status(/已同步 1 篇/);
+  assert.equal(calls.length,4);
+  await page.context().close();
+  console.log('通過：首頁回到前景同步、60 秒節流與拍攝畫面零請求');
+}
+
+async function githubReadme() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  await page.fill('#script','手機草稿');
+  mock.listing = [githubFile('README.md'),githubFile('README-1.md')];
+  mock.raw = {'README.md':'說明','README-1.md':'稿子'};
+  await save('octo-demo/scripts');
+  await status(/已同步 \d+ 篇/);
+  assert.deepEqual(await cardTitles(page),['未命名稿','README-1']);
+  assert.match(await page.textContent('#github-status'),/已同步 1 篇.*略過 1 個/);
+  mock.listing.push(githubFile('readme.TXT'),githubFile('ReadMe.Markdown'));
+  await page.tap('#sync');
+  await status(/已同步 1 篇.*略過 3 個/);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot+'/README-1.md',githubRoot]);
+  await page.context().close();
+  console.log('通過：略過三種 README 檔、不分大小寫、保留名稱相近的稿子');
+}
+
+async function githubDrafts() {
+  const mock = await githubPage();
+  const {page,save,status} = mock;
+  mock.listing = [githubFile('B.md'),githubFile('A.md')];
+  mock.raw = {'A.md':'甲','B.md':'乙'};
+  await save('octo-demo/scripts');
+  await status(/已同步 2 篇/);
+  assert.deepEqual(await cardTitles(page),['A','B']);
+  assert.equal(await page.textContent('#pending'),'待錄 2 篇');
+  await editor(page,2,'A','甲');
+  const [first] = await libraryData(page);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('tp.current')),first.id);
+  await page.reload();
+  await editor(page,2,'A','甲');
+
+  // A changed file alone must leave even a fresh, empty draft intact.
+  await page.tap('#new');
+  await page.fill('#title','');
+  mock.listing = [githubFile('A.md','edited')];
+  mock.raw['A.md'] = '甲二';
+  await page.tap('#sync');
+  await status(/已同步 1 篇/);
+  assert.equal((await libraryData(page))[0].text,'甲二');
+  await editor(page,3,'','');
+
+  // If a sync removes that draft while its delete dialog is open, confirming
+  // the stale dialog must not delete a newly downloaded script instead.
+  let release;
+  mock.pause = new Promise(resolve=>release=resolve);
+  mock.listing.push(githubFile('C.md'));
+  mock.raw['C.md'] = '丙';
+  await page.tap('#sync');
+  await page.tap('#library .card:has([aria-current]) .delete');
+  release();
+  await status(/已同步 2 篇/);
+  await page.tap('#confirm-delete');
+  assert.deepEqual(await cardTitles(page),['A','B','C']);
+  await editor(page,3,'C','丙');
+  await page.context().close();
+
+  const another = await githubPage();
+  const blank = (await libraryData(another.page))[0];
+  const protectedItems = [
+    {...blank,text:'手寫內容'},
+    {...blank,id:'recorded',recorded:true,recordCount:1,lastRecordedAt:123},
+    {...blank,id:'unmarked',recordCount:1,lastRecordedAt:123},
+    {...blank,id:'marked',recorded:true},
+    {...blank,id:'named',title:'有標題'},
+    {...blank,id:'linked',source:'github:octo-demo/scripts/old.md'},
+  ];
+  await another.page.evaluate(data=>localStorage.setItem('tp.scripts',JSON.stringify(data)),
+    [...protectedItems,{...blank,id:'empty'},{...blank,id:'empty-title',title:''}]);
+  await another.page.reload();
+  another.listing = [githubFile('D.txt')];
+  another.raw['D.txt'] = '丁';
+  await another.save('octo-demo/scripts');
+  await another.status(/已同步 1 篇/);
+  await editor(another.page,protectedItems.length+1,'未命名稿','手寫內容');
+  assert.deepEqual((await libraryData(another.page)).slice(0,-1),protectedItems);
+  await another.page.context().close();
+  console.log('通過：新增時清除未用空白稿、選中首篇新稿、保留有內容、名稱、來源或錄影紀錄的稿子');
+}
+
+async function githubPublic() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  assert.equal(await page.getByText('從 GitHub 自動抓稿（選用）',{exact:true}).count(),1);
+  assert.ok(await page.isHidden('#github-source') && await page.isHidden('#sync'));
+  await page.fill('#title','本機');
+  await page.fill('#script','原稿');
+  await page.tap('#github summary');
+  assert.equal(await page.getAttribute('#github-source','placeholder'),'帳號/repo 或 帳號/repo/資料夾');
+  assert.equal(await page.getAttribute('#github-token','type'),'password');
+  assert.equal(await page.getAttribute('#github-token','autocomplete'),'off');
+  assert.ok(await page.getByText('只需要唯讀 Contents 權限，只會送到 api.github.com').isVisible());
+  for (const input of ['octo-demo','https://github.com.invalid/octo-demo/scripts',
+    'https://github.com/octo-demo/scripts/tree','octo-demo/scripts/../folder','bad user/scripts']) {
+    await save(input);
+    await status(/格式/);
+    assert.ok(await page.isHidden('#sync'));
+  }
+  assert.equal(calls.length,0);
+  mock.listing = [githubFile('B.md'),githubFile('skip.png'),githubFile('big.txt','big',204801),
+    {...githubFile('A.md','abc',204800),download_url:'https://example.invalid/A.md'}];
+  mock.raw = {'A.md':'# **A**\n【提示】\n- 〇','B.md':'---\nkey: B\n---\n> **B**'};
+  await save('octo-demo/scripts');
+  await status(/已同步 2 篇.*略過 2/);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot+'/A.md',githubRoot+'/B.md']);
+  assert.deepEqual(calls.map(c=>c.headers.accept),
+    ['application/vnd.github+json','application/vnd.github.raw+json','application/vnd.github.raw+json']);
+  for (const {headers,method} of calls) {
+    assert.equal(method,'GET');
+    assert.equal(headers.authorization,undefined);
+    assert.equal(headers.referer,undefined);
+  }
+  await editor(page,3,'本機','原稿');
+  assert.deepEqual(await cardTitles(page),['本機','A','B']);
+  const [local,a,b] = await libraryData(page);
+  assert.equal(a.text,'A\n【提示】\n〇');
+  assert.equal(a.source,'github:octo-demo/scripts/A.md');
+  assert.equal(a.sha,'abc');
+  assert.equal(b.text,'B');
+  assert.equal(await page.textContent('#pending'),'待錄 3 篇');
+  await page.tap('#github summary');
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await page.locator('#home').evaluate(el=>el.scrollTop=0);
+    await layoutCheck(page,'.tools button, #github summary, #go');
+    const rows = await page.locator('.tools button').evaluateAll(buttons=>buttons.map(el=>{
+      const r = el.getBoundingClientRect();
+      return [r.top,r.height,el.scrollWidth<=el.clientWidth];
+    }));
+    assert.equal(rows.length,4);
+    assert.ok(rows.every(([y,h,fits])=>y===rows[0][0] && h===48 && fits));
+    assert.ok((await page.locator('#github').boundingBox()).height<=48);
+    assert.ok(await page.locator('#home').evaluate(el=>el.scrollWidth===el.clientWidth));
+  }
+  await page.locator(items).nth(1).tap();
+  await page.fill('#title','手機標題');
+  await page.fill('#script','手機修改');
+  const edited = await libraryData(page);
+  await page.tap('#sync');
+  await status(/已同步 2 篇/);
+  assert.equal(calls.length,4);
+  assert.deepEqual(await libraryData(page),edited);
+  await editor(page,3,'手機標題','手機修改');
+
+  // A changed SHA updates the same source even if its title was edited.
+  const recorded = {...edited[1],recorded:true,recordCount:3,lastRecordedAt:123456789};
+  await page.evaluate(data=>localStorage.setItem('tp.scripts',JSON.stringify(data)),[local,recorded,b]);
+  await page.reload();
+  assert.equal(calls.length,4);
+  mock.listing = [githubFile('A.md','changed')];
+  mock.raw['A.md'] = '## 第二版';
+  await page.tap('#sync');
+  await status(/已同步 1 篇/);
+  const updated = await libraryData(page);
+  assert.deepEqual(updated,[local,{...recorded,title:'A',text:'第二版',updated:updated[1].updated,sha:'changed'},b]);
+  assert.ok(updated[1].updated>recorded.updated);
+  assert.deepEqual(await cardTitles(page),['本機','B','A']);
+  assert.equal(await page.textContent('#pending'),'待錄 2 篇');
+  await editor(page,3,'A','第二版');
+  await page.context().close();
+  console.log('通過：GitHub 公開來源、過濾、清稿、同版本保留手機編輯、更新保留拍攝紀錄和選稿');
+}
+
+async function githubPrivate() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  const token = 'FAKE-TEST-ONLY-NOT-A-TOKEN';
+  await page.locator('#import-file').setInputFiles(upload('草稿 1.txt','手動匯入'));
+  await page.locator('#notice').filter({hasText:'已匯入'}).waitFor();
+  await editor(page,2,'草稿 1','手動匯入');
+  const [,manual] = await libraryData(page);
+  mock.listing = [githubFile('草稿 1.markdown')];
+  mock.raw = {'草稿 1.markdown':'**更新**'};
+  const folder = githubRoot + '/' + encodeURIComponent('資料夾');
+  await save('https://github.com/octo-demo/scripts/tree/try-2/'+encodeURIComponent('資料夾'),token);
+  await status(/已同步 1 篇/);
+  await editor(page,2,'草稿 1','更新');
+  const [,claimed] = await libraryData(page);
+  assert.equal(claimed.id,manual.id);
+  assert.equal(claimed.source,'github:octo-demo/scripts/資料夾/草稿 1.markdown');
+  assert.deepEqual(calls.map(c=>c.url),[folder+'?ref=try-2',folder+'/'+encodeURIComponent('草稿 1.markdown')+'?ref=try-2']);
+  assert.equal(await page.inputValue('#github-token'),'');
+  const config = await page.evaluate(()=>JSON.parse(localStorage.getItem('tp.github')));
+  assert.equal(config.ref,'try-2');
+  assert.ok(config.lastSync>0);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('tp.githubToken')),token);
+  await page.tap('#copy-log');
+  assert.ok((await page.evaluate(()=>log.clipboard)).includes('草稿 1'));
+  const noLeaks = async () => {
+    const visible = await page.evaluate(()=>[document.body.textContent,log.clipboard,
+      ...Object.keys(localStorage).filter(k=>k!=='tp.githubToken').map(k=>localStorage.getItem(k))]);
+    assert.ok(![...visible,...mock.messages].join('\n').includes(token));
+  };
+  await noLeaks();
+  await page.reload();
+  assert.equal(calls.length,2);
+  await page.tap('#github summary');
+  assert.equal(await page.inputValue('#github-token'),'');
+  assert.equal(await page.getAttribute('#github-token','placeholder'),'已儲存');
+  const expire = () => page.evaluate(()=>{
+    const config = JSON.parse(localStorage.getItem('tp.github'));
+    config.lastSync = Date.now()-61000;
+    localStorage.setItem('tp.github',JSON.stringify(config));
+  });
+  await expire();
+  await page.reload();
+  await status(/已同步 1 篇/);
+  assert.equal(calls.length,3);
+  assert.equal(calls[2].url,folder+'?ref=try-2');
+  await camera(page);
+  await page.tap('#to-script');
+  assert.equal(calls.length,3);
+  await camera(page);
+  await openBeauty(page);
+  await setEffect(page,'美膚',30);
+  await page.locator('#beauty-view').waitFor({timeout:30000});
+  await finishBeauty(page);
+  await page.tap('#copy-diagnostics');
+  assert.ok((await page.evaluate(()=>log.clipboard)).includes('生效美膚'));
+  await noLeaks();
+  assert.equal(calls.length,3);
+  await page.clock.setFixedTime(new Date(Date.now()+120000));
+  await page.tap('#to-script');
+  await status(/已同步 1 篇/);
+  assert.equal(calls.length,4,'開過美顏後，回首頁仍可同步');
+  for (const {headers,url} of calls) {
+    assert.equal(headers.authorization,'Bearer '+token);
+    assert.equal(headers.referer,undefined);
+    assert.ok(!url.includes(token));
+  }
+  const before = await libraryData(page);
+  for (const [code,message] of [
+    [404,'找不到這個 repo 或資料夾；私人 repo 需要金鑰'],
+    [401,'金鑰無效或過期'],[403,'GitHub 暫時限制連線，稍後再試'],
+    [{type:'file'},'這個路徑不是資料夾'],[429,'GitHub 暫時限制連線，稍後再試'],
+    ['invalid JSON','這個路徑不是資料夾'],
+    ['offline','目前離線，沿用手機裡的稿子'],
+  ]) {
+    mock.listing = code;
+    await page.tap('#sync');
+    await status(message);
+    assert.deepEqual(await libraryData(page),before);
+  }
+  mock.listing = [githubFile('草稿 1.markdown','update'),githubFile('草稿 2.md')];
+  mock.raw = {'草稿 1.markdown':'不該寫入','草稿 2.md':404};
+  await page.tap('#sync');
+  await status('找不到這個 repo 或資料夾；私人 repo 需要金鑰');
+  assert.deepEqual(await libraryData(page),before);
+  await editor(page,2,'草稿 1','更新');
+  await noLeaks();
+  await page.tap('#github summary');
+  let release;
+  mock.pause = new Promise(resolve=>release=resolve);
+  const started = page.waitForRequest(folder+'?ref=try-2');
+  await page.tap('#sync');
+  await started;
+  await page.getByRole('button',{name:'停用',exact:true}).tap();
+  release();
+  assert.deepEqual(await page.evaluate(()=>['tp.github','tp.githubToken'].map(k=>localStorage.getItem(k))),[null,null]);
+  const count = calls.length;
+  await page.reload();
+  assert.ok(await page.isHidden('#sync'));
+  assert.equal(calls.length,count);
+  assert.deepEqual(await libraryData(page),before);
+  await page.context().close();
+  console.log('通過：私人來源、分支、同名認領、金鑰保護、回首頁同步與節流、錯誤保留稿子、停用');
+}
+
+async function githubLimits() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  mock.listing = [{type:'dir',name:'sub.md'},githubFile('000.txt'),
+    ...Array.from({length:100},(_,i)=>githubFile(String(100-i).padStart(3,'0')+'.MD'))];
+  for (const {name} of mock.listing) mock.raw[name] = name==='000.txt' ? '---\n***' : '〇';
+  await save('octo-demo/scripts/folder');
+  await status(/已同步 99 篇.*略過 3/);
+  assert.equal(calls[0].url,githubRoot+'/folder');
+  assert.equal(calls.length,101);
+  assert.equal(calls.at(-1).url,githubRoot+'/folder/099.MD');
+  const before = await libraryData(page);
+  assert.equal(before.length,99);
+  assert.equal(before[0].title,'001');
+  assert.equal(before.at(-1).title,'099');
+  mock.listing = [githubFile('first.md'),githubFile('second.md')];
+  mock.raw = {'first.md':'甲','second.md':'乙'};
+  let release;
+  mock.pause = new Promise(resolve=>release=resolve);
+  const request = page.waitForRequest(githubRoot);
+  await save('https://github.com/octo-demo/scripts');
+  await request;
+  await camera(page);
+  release();
+  await recording(page,1);
+  await page.waitForFunction(() => document.querySelector('#elapsed').textContent === '00:01');
+  assert.equal(calls.length,102,'進入相機後不得繼續抓稿');
+  assert.deepEqual(await libraryData(page),before);
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  assert.equal(calls.length,102);
+  await page.context().close();
+  console.log('通過：子資料夾、檔名排序、100 個上限、空稿與拍攝期間取消同步');
+}
+
 async function libraryTests() {
   const page = await openPage('library');
   const blank = '未命名稿';
@@ -1302,6 +1670,12 @@ try {
   await once(server, 'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'] });
+  await githubPublic();
+  await githubForeground();
+  await githubReadme();
+  await githubDrafts();
+  await githubPrivate();
+  await githubLimits();
   for (const height of [660,874]) {
     await cameraHints(height);
     await rawPathTests('raw', height);
