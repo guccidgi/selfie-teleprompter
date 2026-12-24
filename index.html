@@ -53,8 +53,9 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
 }
 .brand { width: 44px; border-radius: 13px }
 #home { overflow-y: auto }
-#home .content { height: auto; min-height: 100% }
+#home .content { height: auto; min-height: 100%; gap: 0 }
 #home .content > * { flex-shrink: 0 }
+#home header, #library { margin-bottom: 20px }
 #brand-intro {
   max-width: 620px; margin: auto; padding: 10px 20px calc(var(--bottom) + 16px);
   color: var(--muted); font-size: 12px; line-height: 1.9;
@@ -67,8 +68,11 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
   display: flex; justify-content: flex-start; padding: 0; background: transparent;
   font-size: 14px; color: #d3dadd; text-decoration: underline; text-underline-offset: 4px;
 }
-#copy-log { margin-left: auto; font-size: 14px; background: #172a28; color: var(--mint) }
-#pending { font-size: 16px; margin-bottom: 8px }
+#copy-log { padding: 0; font-size: 14px; background: transparent; color: var(--mint) }
+#copy-log small { font-size: 12px; font-weight: 400; color: var(--muted) }
+#library-heading { margin-bottom: 8px }
+#pending { font-size: 16px }
+#library-hint { font-size: 13px; color: var(--muted) }
 #library { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none }
 #library::-webkit-scrollbar { display: none }
 .card { flex: 0 0 164px; min-width: 0; border-radius: 16px; background: #191e24 }
@@ -87,24 +91,24 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px }
 .tools button { padding: 0 4px; gap: 6px; font-size: 15px }
 .tools svg { width: 19px; height: 19px; color: var(--mint) }
-.tools:has(#sync:not([hidden])) { grid-template-columns: 1.4fr 1fr 1fr .85fr }
-#sync { background: #172a28; color: var(--mint) }
+#sync { padding: 0; flex: none; background: transparent; font-size: 13px; color: var(--mint) }
+#sync span { padding: 0 11px; line-height: 36px; border-radius: 12px; background: #172a28 }
 #github summary {
-  display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer;
+  display: flex; align-items: center; gap: 9px; min-height: 44px; cursor: pointer;
   color: #d3dadd; font-size: 14px; white-space: nowrap;
 }
 #github summary::-webkit-details-marker { display: none }
 #github summary::before {
-  content: ''; width: 7px; height: 7px; margin: 0 5px 0 2px; border: solid var(--mint);
+  content: ''; flex: none; width: 7px; height: 7px; margin-left: 2px; border: solid var(--mint);
   border-width: 0 2px 2px 0; transform: rotate(-45deg);
 }
 #github[open] summary::before { transform: rotate(45deg) }
-#github-status { margin-left: auto; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
+#github-status { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
 #github-status.warning { color: #ffd29c }
-#github[open] summary { flex-wrap: wrap; padding-block: 10px }
-#github[open] #github-status { white-space: normal }
+#github[open] summary { padding-block: 4px }
+#github[open] #github-status { white-space: normal; overflow-wrap: anywhere }
 #github:not([open]) #github-settings { display: none }
-#github-settings { background: #161a1f; border-radius: 16px; padding: 14px; font-size: 14px }
+#github-settings { background: #161a1f; border-radius: 16px; padding: 14px; margin-bottom: 12px; font-size: 14px }
 #github-settings input {
   display: block; width: 100%; padding: 0 10px; margin-top: 4px; font-size: 16px;
   background: #0b0e11; color: inherit; border: 1px solid #39434c; border-radius: 10px;
@@ -113,7 +117,7 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
 #github-source { margin-bottom: 12px }
 #github-settings p { font-size: 12px; color: var(--muted); margin: 6px 0 14px }
 #github-save { flex: 1; background: #204039; color: var(--mint) }
-#notice { margin-top: 12px; color: var(--mint); font-size: 15px; overflow-wrap: anywhere }
+#notice { margin-bottom: 6px; color: var(--mint); font-size: 15px; overflow-wrap: anywhere }
 #notice:empty { display: none }
 #notice.warning { color: #ffd29c }
 .editor { display: flex; flex-direction: column; flex: 1 0 auto; padding: 8px 18px 16px;
@@ -314,7 +318,8 @@ dialog button { flex: 1 }
   .content { gap: 12px; padding-block: calc(var(--top) + 10px) calc(var(--bottom) + 10px) }
 }
 @media (max-height: 760px) and (orientation: portrait) {
-  #script { min-height: 124px; padding-block: 8px }
+  #home header, #library { margin-bottom: 10px }
+  #script { min-height: 96px; padding-block: 8px }
   .editor { padding-block: 4px 10px }
   #dock { padding-bottom: max(var(--bottom), 6px); gap: 4px }
   #drawer { padding: 3px 10px }
@@ -328,11 +333,12 @@ dialog button { flex: 1 }
 <body>
 <main id="home" class="screen">
   <div class="content">
-    <header class="row"><img class="brand" src="./apple-touch-icon.png" alt=""><h1>自拍提詞機</h1>
-      <button id="copy-log">複製拍攝進度</button>
-    </header>
+    <header class="row"><img class="brand" src="./apple-touch-icon.png" alt=""><h1>自拍提詞機</h1></header>
     <div>
-      <h2 id="pending"></h2>
+      <div id="library-heading" class="row between">
+        <h2 id="pending"></h2>
+        <span id="library-hint" hidden></span>
+      </div>
       <div id="library" role="group" aria-label="稿子清單"></div>
     </div>
     <div>
@@ -341,10 +347,13 @@ dialog button { flex: 1 }
         <input hidden type="file" id="import-file" multiple accept=".txt,.md,.markdown,text/plain,text/markdown">
         <button id="paste"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="5" rx="2"/><path d="M8 5H5v16h14V5h-3M9 13h6m-6 4h4"/></svg>貼上</button>
         <button id="new"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>新增</button>
-        <button id="sync" hidden>同步</button>
       </div>
       <details id="github">
-        <summary><span>從 GitHub 自動抓稿（選用）</span><span id="github-status" role="status"></span></summary>
+        <summary>
+          <span id="github-label"></span>
+          <span id="github-status" role="status"></span>
+          <button id="sync" type="button" aria-label="重新從 GitHub 抓稿" hidden><span>重新抓稿</span></button>
+        </summary>
         <div id="github-settings">
           <label for="github-source">稿子來源</label>
           <input id="github-source" placeholder="帳號/repo 或 帳號/repo/資料夾" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
@@ -369,6 +378,9 @@ dialog button { flex: 1 }
         <span id="count"></span>
       </div>
     </div>
+    <button id="copy-log" aria-labelledby="log-label" aria-describedby="log-help">
+      <span id="log-label">複製拍攝進度</span><small id="log-help">貼給 AI，讓它知道哪幾篇拍完了</small>
+    </button>
     <button id="go" class="primary">
       <svg viewBox="0 0 24 24"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="m15 10 7-4v12l-7-4"/></svg>前往拍攝
     </button>
@@ -570,6 +582,12 @@ function updateCard(card, item) {
   card.querySelector('.delete').setAttribute('aria-label', '刪除「' + name + '」');
   if (item === selected) $('count').textContent = count;
 }
+function updateLibraryHint() {
+  const hint = $('library-hint');
+  hint.hidden = library.scrollWidth <= library.clientWidth;
+  if (!hint.hidden) hint.textContent = '共 ' + scripts.length + ' 篇，左右滑動 ›';
+}
+new ResizeObserver(updateLibraryHint).observe(library);
 function renderLibrary(reveal = true) {
   const pending = pendingScripts();
   $('pending').textContent = '待錄 ' + pending.length + ' 篇';
@@ -588,6 +606,7 @@ function renderLibrary(reveal = true) {
     return card;
   });
   library.replaceChildren(...cards);
+  updateLibraryHint();
   if (reveal) library.querySelector('[aria-current]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function selectScript(item, message, warning) {
@@ -751,6 +770,7 @@ const github = (() => {
     if (config && Number.isFinite(saved.lastSync)) config.lastSync = saved.lastSync;
   } catch { /* Ignore invalid settings without making a request. */ }
   function showConfig() {
+    $('github-label').textContent = config ? 'GitHub 抓稿' : '從 GitHub 自動抓稿（選用）';
     $('sync').hidden = !config;
     source.value = config?.source || '';
     token.value = '';
@@ -870,7 +890,10 @@ const github = (() => {
     showConfig();
     sync(true);
   };
-  $('sync').onclick = () => sync(true);
+  $('sync').onclick = event => {
+    event.preventDefault(); // Refresh without toggling the enclosing summary.
+    sync(true);
+  };
   $('github-disable').onclick = () => {
     cancel();
     config = null;

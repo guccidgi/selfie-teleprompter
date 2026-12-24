@@ -544,6 +544,39 @@ async function setEffect(page, effect, value) {
   await slide(page,value);
 }
 
+const homeLayout = '#home header > *, #pending, #library-hint, #library, .tools button, #github summary, #notice, .editor, #copy-log, #go';
+async function homeProgress() {
+  const page = await openPage('queue');
+  assert.deepEqual(await page.locator('#home header > *').evaluateAll(els=>els.map(el=>el.tagName)),['IMG','H1']);
+  assert.equal(await page.textContent('#home header h1'),'自拍提詞機');
+  const logButton = page.getByRole('button',{name:'複製拍攝進度',exact:true});
+  assert.equal(await logButton.getAttribute('id'),'copy-log');
+  assert.equal(await logButton.locator('small').textContent(),'貼給 AI，讓它知道哪幾篇拍完了');
+  await page.fill('#title','A');
+  await toggle(page,'A').tap();
+  await page.tap('#new');
+  await page.fill('#title','B');
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    assert.equal(await page.locator('#home').evaluate(el=>el.scrollTop),0);
+    await layoutCheck(page,homeLayout);
+    const editor = await page.locator('.editor').boundingBox();
+    const button = await logButton.boundingBox();
+    const go = await page.locator('#go').boundingBox();
+    assert.ok(editor.y+editor.height<=button.y && button.y+button.height<=go.y);
+    assert.ok(go.y+go.height<=height);
+    assert.ok(await logButton.evaluate(el=>{
+      const text = el.querySelector('small');
+      return el.scrollWidth<=el.clientWidth && text.offsetHeight<=Math.ceil(parseFloat(getComputedStyle(text).lineHeight)) &&
+        getComputedStyle(el).justifyContent==='center';
+    }));
+  }
+  await logButton.tap();
+  assert.equal(await page.evaluate(()=>log.clipboard),'A｜已錄｜最後錄影 —\nB｜未錄｜最後錄影 —');
+  await page.context().close();
+  console.log('通過：標題列、編輯區下方的複製按鈕、單行說明與拍攝進度格式');
+}
+
 async function homeIntro(page) {
   const { height } = page.viewportSize();
   const intro = page.locator('#home #brand-intro');
@@ -1076,6 +1109,7 @@ async function mobileTests(height) {
   const text = ['〇。', cue, '◇'.repeat(29) + '。', '〇【◇】', '〇'.repeat(44)].join('\n');
   await page.locator('#import-file').setInputFiles(upload('A.md', text));
   await page.locator('#notice').filter({ hasText: /已匯入/ }).waitFor();
+  await layoutCheck(page,homeLayout);
   assert.equal(await page.inputValue('#script'), text);
   const title = 'A<>:"/\\|?*' + '◇'.repeat(45);
   await page.fill('#title', title);
@@ -1306,11 +1340,115 @@ async function githubDrafts() {
   console.log('通過：新增時清除未用空白稿、選中首篇新稿、保留有內容、名稱、來源或錄影紀錄的稿子');
 }
 
+async function checkTools(page) {
+  const buttons = page.locator('.tools button');
+  assert.deepEqual(await buttons.allTextContents(),['匯入稿子','貼上','新增']);
+  const rows = await buttons.evaluateAll(els=>els.map(el=>{
+    const r = el.getBoundingClientRect();
+    return [r.top,r.height,r.width,el.scrollWidth<=el.clientWidth];
+  }));
+  assert.equal(rows.length,3);
+  assert.ok(rows.every(([y,h,w,fits])=>y===rows[0][0] && h===48 && Math.abs(w-rows[0][2])<1 && fits));
+}
+
+async function githubRow() {
+  const mock = await githubPage();
+  const {page,calls,save,status} = mock;
+  const row = page.locator('#github summary');
+  const optional = row.getByText('從 GitHub 自動抓稿（選用）',{exact:true});
+  const label = row.getByText('GitHub 抓稿',{exact:true});
+  const button = row.getByRole('button',{name:'重新從 GitHub 抓稿',exact:true});
+  const open = () => page.locator('#github').evaluate(el=>el.open);
+  const message = row.locator('#github-status');
+  assert.ok(await optional.isVisible() && await button.isHidden());
+  await save('octo-demo/scripts');
+  await status(/已同步 0 篇/);
+  assert.ok(await label.isVisible() && await optional.isHidden());
+  assert.equal(await button.getAttribute('id'),'sync');
+  assert.equal(await button.innerText(),'重新抓稿');
+  assert.equal(calls.length,1);
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await label.tap();
+    assert.equal(await open(),false);
+    const before = calls.length;
+    mock.listing = 404;
+    await button.tap();
+    await status(/找不到這個 repo/);
+    assert.equal(await open(),false);
+    assert.deepEqual(calls.slice(before).map(c=>c.url),[githubRoot]);
+    await layoutCheck(page,'#github summary > *');
+    const box = await button.boundingBox(), line = await row.boundingBox();
+    assert.ok(box.height>=36 && box.x+box.width===line.x+line.width);
+    assert.ok(line.height<=48);
+    assert.ok(await message.evaluate(el=>el.scrollWidth>el.clientWidth &&
+      getComputedStyle(el).textOverflow==='ellipsis'));
+    await message.tap();
+    assert.equal(await open(),true);
+    assert.ok(await message.evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
+    await layoutCheck(page,'#github summary > *');
+    mock.listing = [];
+    await button.tap();
+    await status(/已同步 0 篇/);
+    assert.equal(await open(),true);
+    assert.deepEqual(calls.slice(before+1).map(c=>c.url),[githubRoot]);
+  }
+  await page.tap('#github-disable');
+  assert.ok(await optional.isVisible() && await page.isHidden('#sync'));
+  await page.context().close();
+  console.log('通過：重新抓稿只列檔一次、保留開合、長訊息收合截斷與展開完整顯示');
+}
+
+async function libraryHint() {
+  const mock = await githubPage();
+  const {page,save,status} = mock;
+  const hint = page.locator('#library-hint');
+  const overflow = () => page.locator('#library').evaluate(el=>el.scrollWidth>el.clientWidth);
+  await page.fill('#title','A');
+  await page.tap('#new');
+  await page.fill('#title','B');
+  assert.ok(!await overflow() && await hint.isHidden());
+  await page.setViewportSize({width:320,height:660});
+  assert.ok(await overflow());
+  await page.getByText('共 2 篇，左右滑動 ›',{exact:true}).waitFor({timeout:2000});
+  await page.setViewportSize({width:402,height:660});
+  await hint.waitFor({state:'hidden'});
+  mock.listing = [githubFile('C.md'),githubFile('D.md'),githubFile('E.md')];
+  mock.raw = {'C.md':'甲','D.md':'乙','E.md':'丙'};
+  await save('octo-demo/scripts');
+  await status(/已同步 3 篇/);
+  await page.tap('#github-label');
+  assert.ok(await overflow() && await hint.isVisible());
+  assert.equal(await hint.textContent(),'共 5 篇，左右滑動 ›');
+  assert.equal(await hint.evaluate(el=>el.tabIndex),-1);
+  await toggle(page,'A').tap();
+  assert.equal(await page.textContent('#pending'),'待錄 4 篇');
+  assert.equal(await hint.textContent(),'共 5 篇，左右滑動 ›');
+  for (const height of [660,874]) {
+    await page.setViewportSize({width:402,height});
+    await layoutCheck(page,homeLayout);
+    const pending = await page.locator('#pending').boundingBox();
+    const note = await hint.boundingBox();
+    assert.ok(note.x>pending.x+pending.width && Math.abs(note.y+note.height/2-pending.y-pending.height/2)<1);
+  }
+  await page.tap('#new');
+  assert.equal(await hint.textContent(),'共 6 篇，左右滑動 ›');
+  for (let count=5;count>=2;count--) {
+    await page.locator('#library .delete').last().tap();
+    await page.tap('#confirm-delete');
+    if (count>2) assert.equal(await hint.textContent(),'共 '+count+' 篇，左右滑動 ›');
+  }
+  assert.ok(!await overflow() && await hint.isHidden());
+  await page.context().close();
+  console.log('通過：依卡片實際寬度顯示滑動提示、縮放、同步、增刪和已錄計數');
+}
+
 async function githubPublic() {
   const mock = await githubPage();
   const {page,calls,status,save} = mock;
   assert.equal(await page.getByText('從 GitHub 自動抓稿（選用）',{exact:true}).count(),1);
   assert.ok(await page.isHidden('#github-source') && await page.isHidden('#sync'));
+  await checkTools(page);
   await page.fill('#title','本機');
   await page.fill('#script','原稿');
   await page.tap('#github summary');
@@ -1350,13 +1488,8 @@ async function githubPublic() {
   for (const height of [660,874]) {
     await page.setViewportSize({width:402,height});
     await page.locator('#home').evaluate(el=>el.scrollTop=0);
-    await layoutCheck(page,'.tools button, #github summary, #go');
-    const rows = await page.locator('.tools button').evaluateAll(buttons=>buttons.map(el=>{
-      const r = el.getBoundingClientRect();
-      return [r.top,r.height,el.scrollWidth<=el.clientWidth];
-    }));
-    assert.equal(rows.length,4);
-    assert.ok(rows.every(([y,h,fits])=>y===rows[0][0] && h===48 && fits));
+    await layoutCheck(page,homeLayout);
+    await checkTools(page);
     assert.ok((await page.locator('#github').boundingBox()).height<=48);
     assert.ok(await page.locator('#home').evaluate(el=>el.scrollWidth===el.clientWidth));
   }
@@ -1671,11 +1804,14 @@ try {
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'] });
   await githubPublic();
+  await githubRow();
   await githubForeground();
   await githubReadme();
   await githubDrafts();
   await githubPrivate();
   await githubLimits();
+  await homeProgress();
+  await libraryHint();
   for (const height of [660,874]) {
     await cameraHints(height);
     await rawPathTests('raw', height);
