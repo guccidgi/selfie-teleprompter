@@ -1,40 +1,14 @@
 // Inspect decode timestamps in track ticks. Never decode or copy an mdat payload.
-const u32 = (view, offset) => view.getUint32(offset);
-const u64 = (view, offset) => u32(view,offset) * 2**32 + u32(view,offset+4);
-const tag = (view, offset) => String.fromCharCode(...new Uint8Array(view.buffer,view.byteOffset+offset,4));
+import { u32, u64, tag, topLevel, boxes, runLayout, defaultDurationOffset } from '../mp4repair.mjs';
 
-function boxHeader(view,pos,remaining) {
-  let size = u32(view,pos), header = 8;
-  if (size === 1) {
-    size = u64(view,pos+8);
-    header = 16;
-  } else if (size === 0) size = remaining;
-  if (size < header || size > remaining) throw Error('Invalid box');
-  return {size,header,type:tag(view,pos+4)};
-}
-
-// At 16 Mbps a minute is about 120 MB. Only read the top-level headers and
-// timing boxes into JS memory, skipping the encoded audio and video by size.
 async function metadata(blob, firstHeader) {
   const parts = [];
-  for (let pos = 0; pos+8 <= blob.size;) {
-    const view = pos === 0 ? firstHeader : new DataView(await blob.slice(pos,pos+16).arrayBuffer());
-    const {size,type} = boxHeader(view,0,blob.size-pos);
-    if (type === 'ftyp' || type === 'moov' || type === 'moof')
-      parts.push(blob.slice(pos,pos+size));
-    pos += size;
+  for await (const {pos,size,type} of topLevel(blob,firstHeader)) {
+    if (type === 'moov' || type === 'moof') parts.push(blob.slice(pos,pos+size));
   }
   return new Blob(parts).arrayBuffer();
 }
 
-function* boxes(view, type) {
-  for (let pos = 0; pos+8 <= view.byteLength;) {
-    const {size,header,type:name} = boxHeader(view,pos,view.byteLength-pos);
-    if (name === type)
-      yield new DataView(view.buffer,view.byteOffset+pos+header,size-header);
-    pos += size;
-  }
-}
 const first = (view,type) => boxes(view,type).next().value;
 // mvhd, mdhd and tkhd start with version/flags and two creation/modification times.
 const afterDates = view => view.getUint8(0) === 1 ? 20 : 12;
@@ -48,17 +22,8 @@ function clock(view) {
 }
 
 function readRun(run, fallback, add) {
-  const flags = u32(run,0), count = u32(run,4);
-  let pos = 8 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0);
-  // Size, flags and composition time (signed in v1) don't affect decode time.
-  const skip = (flags & 0x200 ? 4 : 0) + (flags & 0x400 ? 4 : 0) + (flags & 0x800 ? 4 : 0);
-  for (let i=0; i<count; i++) {
-    if (flags & 0x100) {
-      add(u32(run,pos));
-      pos += 4;
-    } else add(fallback);
-    pos += skip;
-  }
+  const {count,start,stride,duration} = runLayout(run);
+  for (let i=0; i<count; i++) add(duration ? u32(run,start+i*stride) : fallback);
 }
 
 function inspect(root, movie, track, media, windowSeconds) {
@@ -115,9 +80,8 @@ function inspect(root, movie, track, media, windowSeconds) {
     for (const traf of boxes(moof,'traf')) {
       const tfhd = first(traf,'tfhd');
       if (!tfhd || u32(tfhd,4) !== id) continue;
-      const flags = u32(tfhd,0);
-      const pos = 8 + (flags & 1 ? 8 : 0) + (flags & 2 ? 4 : 0);
-      const fallback = flags & 8 ? u32(tfhd,pos) : defaultDuration;
+      const pos = defaultDurationOffset(tfhd);
+      const fallback = pos === null ? defaultDuration : u32(tfhd,pos);
       const tfdt = first(traf,'tfdt');
       // A bad final duration in one fragment must not shift the next fragment.
       if (tfdt) time = tfdt.getUint8(0) === 1 ? u64(tfdt,4) : u32(tfdt,4);
@@ -140,7 +104,7 @@ export async function mp4Stats(input, {windowSeconds=0} = {}) {
   let identified = false;
   try {
     const isBlob = input instanceof Blob;
-    const head = new DataView(isBlob ? await input.slice(0,16).arrayBuffer() : input);
+    const head = new DataView(isBlob ? await input.slice(0,8).arrayBuffer() : input);
     identified = head.byteLength >= 8 && tag(head,4) === 'ftyp';
     const root = isBlob ? new DataView(await metadata(input,head)) : head;
     const movie = first(root,'moov');

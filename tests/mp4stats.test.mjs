@@ -1,25 +1,9 @@
 import assert from 'node:assert/strict';
 import { mp4Stats } from '../beauty/mp4stats.mjs';
 
-// Minimal ISO boxes, with no media payload. Times in the video track are ms.
-const u32 = n => [n>>>24, n>>>16&255, n>>>8&255, n&255];
-const text = s => [...s].map(c => c.charCodeAt(0));
-const box = (type,...parts) => {
-  const payload = parts.flat();
-  return [...u32(payload.length+8),...text(type),...payload];
-};
-const full = (type,flags,...parts) => box(type,u32(flags),...parts);
-const v1 = 1<<24;
-const file = (...boxes) => Uint8Array.from([box('ftyp',text('isom'),u32(0)),...boxes].flat()).buffer;
-const movie = stts => box('moov',
-  full('mvhd',0,u32(0),u32(0),u32(600),u32(6000)),
-  box('trak',full('tkhd',0,u32(0),u32(0),u32(1)),
-    box('mdia',full('hdlr',0,u32(0),text('soun')))),
-  box('trak',full('tkhd',v1,new Array(16).fill(0),u32(7)),
-    box('mdia',full('hdlr',0,u32(0),text('vide')),
-      full('mdhd',v1,new Array(16).fill(0),u32(1000),u32(1),u32(704)),
-      box('minf',box('stbl',stts)))),
-  box('mvex',full('trex',0,u32(7),u32(1),u32(40))));
+import { repairMp4 } from '../mp4repair.mjs';
+import { u32, text, box, full, v1, file, movie, recordingBytes } from './mp4-fixture.mjs';
+
 const audio = box('traf',full('tfhd',8,u32(1),u32(1024)),full('trun',0,u32(500)));
 const durations = [22,43,22,43,65,95,0,0xffffffff];
 const fragmented = file(movie(full('stts',0,u32(0))),
@@ -101,3 +85,107 @@ assert.equal(clock600.mvhdSeconds,(2**32+800)/600);
 assert.equal(clock600.mdhdSeconds,0);
 assert.equal((await mp4Stats(new Blob([Uint8Array.of(0x1a,0x45,0xdf,0xa3)]))).message,'非 MP4，略過解析');
 console.log('通過：MP4 影像軌、分段與一般時間軸、異常 duration、間隔統計與非 MP4 輸入');
+
+const mp4 = bytes => new Blob([bytes],{type:'video/mp4;codecs=avc1'});
+async function checkRepair(bytes, expected, count) {
+  const original = mp4(bytes);
+  const before = await mp4Stats(original);
+  assert.ok(before.anomalies.length > 0);
+  const {blob,repaired} = await repairMp4(original);
+  assert.equal(repaired,count);
+  assert.equal(blob.size,original.size);
+  assert.equal(blob.type,original.type);
+  // Compare every byte, including mdat, signed offsets and non-duration flags.
+  assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),new Uint8Array(expected));
+  const after = await mp4Stats(blob);
+  assert.deepEqual(after.anomalies,[]);
+  assert.equal(after.samples,before.samples);
+  assert.equal(after.fragments,before.fragments);
+  await unchanged(blob);
+}
+async function unchanged(blob) {
+  const result = await repairMp4(blob);
+  assert.equal(result.blob,blob);
+  assert.equal(result.repaired,0);
+}
+await checkRepair(recordingBytes(),recordingBytes(1),1);
+const init = movie(full('stts',0,u32(0)));
+const frag = (...runs) => box('moof',audio,box('traf',full('tfhd',0,u32(7)),...runs));
+const samples = (...values) => full('trun',0x100,u32(values.length),values.flatMap(u32));
+const bad = 0xffffffff;
+const twice = n => file(init,frag(samples(33,n,n,33)),box('mdat',u32(bad)));
+await checkRepair(twice(bad),twice(1),2);
+const four = n => file(init,...[0,1,2,3].flatMap(i => [
+  frag(samples(33),samples(n,22)),box('mdat',u32(bad),u32(i)),
+]));
+await checkRepair(four(bad),four(1),4);
+const table = n => file(movie(full('stts',0,u32(3),u32(2),u32(33),u32(3),u32(n),u32(1),u32(22))));
+await checkRepair(table(0x80000000),table(1),1); // One field covers three samples.
+const defaultsFile = n => file(init,box('moof',box('traf',
+  full('tfhd',0x3b,u32(7),u32(0),u32(bad),u32(1),u32(n),u32(bad),u32(bad)),
+  full('trun',0x200,u32(2),u32(bad),u32(bad)),samples(40))));
+await checkRepair(defaultsFile(bad),defaultsFile(1),1);
+
+// Each optional field contains high bits that must survive the repair.
+for (const version of [0,v1]) for (const prefix of [0,1,4,5]) {
+  for (let extra=0; extra<8; extra++) {
+    const flags = version | prefix | 0x100 | (extra<<9);
+    const header = [1,4].filter(flag => flags&flag).flatMap(() => u32(bad));
+    const tail = [1,2,4].filter(flag => extra&flag).flatMap(() => u32(bad));
+    const make = n => file(init,frag(full('trun',flags,u32(3),header,
+      u32(22),tail,u32(n),tail,u32(43),tail)));
+    await checkRepair(make(0xfffffffe),make(1),1);
+  }
+}
+await unchanged(mp4(file(init,frag(samples(0,1001,0x7fffffff)))));
+await unchanged(new Blob());
+await unchanged(mp4(Uint8Array.from({length:127},() => Math.random()*256)));
+await unchanged(new Blob([recordingBytes()],{type:'video/webm'}));
+// A valid patch before a later error must never escape as a partially fixed file.
+for (const invalid of [
+  [1,2,3], [...u32(4),...text('mdat')], [...u32(64),...text('moof')],
+  frag(full('trun',0x100,u32(2),u32(bad))), frag(full('trun',0x200,u32(1))),
+  box('moof',box('traf',full('tfhd',8,u32(7)))),
+  movie(full('stts',0,u32(2),u32(4),u32(1))),
+]) await unchanged(mp4(file(init,frag(samples(bad)),invalid)));
+console.log('通過：MP4 修補只改繞回的 trun、tfhd、stts 欄位，保留其他位元組及失敗時的原檔');
+
+// Simulate a phone-sized recording without ever allocating a 215 MB buffer.
+const reads = [];
+class MeasuredBlob extends Blob {
+  arrayBuffer() { throw Error('Whole recording read'); }
+  slice(start,end) {
+    const part = super.slice(start,end);
+    part.arrayBuffer = () => {
+      reads.push([start,start+part.size]);
+      return Blob.prototype.arrayBuffer.call(part);
+    };
+    return part;
+  }
+}
+const block = new Blob([new Uint8Array(1_000_000)]);
+const parts = [file(init)], payloads = [];
+let cursor = parts[0].byteLength;
+for (let i=0; i<60; i++) {
+  const deltas = Array(i===59 ? 32 : 30).fill(33);
+  if (i===19) deltas[17] = bad; // sample #588
+  const moof = Uint8Array.from(frag(samples(...deltas)));
+  const blocks = i<35 ? 4 : 3, length = block.size*blocks;
+  const header = Uint8Array.from(i%2 ? [...u32(1),...text('mdat'),...u32(0),...u32(length+16)]
+    : [...u32(length+8),...text('mdat')]);
+  parts.push(moof,header,...Array(blocks).fill(block));
+  cursor += moof.length+header.length;
+  payloads.push([cursor,cursor+length]);
+  cursor += length;
+}
+const large = new MeasuredBlob(parts,{type:'video/mp4'});
+const repairedTake = await repairMp4(large);
+assert.equal(repairedTake.repaired,1);
+assert.equal(repairedTake.blob.size,large.size);
+assert.ok(reads.every(([a,b]) => payloads.every(([start,end]) => b<=start || a>=end)));
+const bytes = reads.reduce((sum,[a,b]) => sum+b-a,0);
+assert.ok(bytes>0 && bytes<=large.size-215_000_000);
+const repairedStats = await mp4Stats(repairedTake.blob);
+assert.equal(repairedStats.samples,1802);
+assert.deepEqual(repairedStats.anomalies,[]);
+console.log('通過：60 個 fragment 修補讀取',bytes,'／',large.size,'bytes，未讀取 mdat 內容');

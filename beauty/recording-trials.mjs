@@ -1,6 +1,6 @@
 import { mp4Stats } from './mp4stats.mjs';
 import { version } from './diagnostics.mjs';
-import { recordingOptions } from '../media.mjs';
+import { recordingOptions, repairMp4 } from '../media.mjs';
 
 // An empty argument list differs from a frame rate of zero (manual delivery).
 const shortVariants = [
@@ -125,13 +125,19 @@ async function section(run, [name,rate,slice], label) {
   const {draws,callbacks,elapsed,error,blob,message} = await take(run,rate,slice,label);
   const windowSeconds = run.long ? run.seconds : 0;
   const path = rate ? 'captureStream('+rate+')'+(name==='F' ? ' + requestFrame()' : '') : '相機原始串流';
-  return [
+  const lines = [
     name+'. '+path+' + start('+slice+')',
     '實錄秒數: '+fixed(elapsed)+' · draw 次數: '+draws+' · rVFC 回呼數: '+callbacks,
     'Blob 大小 (bytes): '+(blob?.size || 0)+' · Blob type: '+(blob?.type || '無'),
     'recorder error: '+error,
     message || (blob?.size ? timing(await mp4Stats(blob,{windowSeconds}),elapsed,windowSeconds) : '沒有錄到影片'),
-  ].join('\n');
+  ];
+  if (run.long && blob?.size && !message) {
+    const result = await repairMp4(blob);
+    const after = await mp4Stats(result.blob,{windowSeconds});
+    lines.push('修補後異常 duration 數: '+(after.anomalies?.length ?? '未提供')+'（修補 '+result.repaired+' 筆）');
+  }
+  return lines.join('\n');
 }
 
 export async function runTrials(run) {

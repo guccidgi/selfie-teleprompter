@@ -1297,7 +1297,7 @@ async function loadBeauty() {
         $('diagnostics').textContent = diagnostics.summary();
       }, 500);
       $('copy-diagnostics').onclick = async () => {
-        const text = diagnosticText(diagnostics.fields());
+        const text = diagnosticText({ ...diagnostics.fields(), '最近一次錄影修補筆數':lastRepaired });
         try {
           await navigator.clipboard.writeText(text);
           $('copy-diagnostics').textContent = '已複製';
@@ -1349,7 +1349,7 @@ $('recalibrate').onclick = () => beautyRun?.pipeline?.recalibrate();
 
 // Recorder
 let media, cameraSource, recorder, wake, started, timer, file, objectURL, saved;
-let session = 0, wakeRequest = 0;
+let session = 0, wakeRequest = 0, lastRepaired = 0;
 function releaseWake() {
   wakeRequest++;
   wake?.release()?.catch(() => {});
@@ -1421,12 +1421,16 @@ function start() {
     const chunks = [];
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     recorder.onerror = () => stop();
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       const type = chunks[0]?.type || recorder.mimeType || options.mimeType;
       recorder = null;
       releaseCamera();
       if (!chunks.length) return fail('沒有錄到影片，請回稿子再試一次。');
-      finish(new Blob(chunks, { type }));
+      const id = session;
+      const {blob,repaired} = await media.repairMp4(new Blob(chunks, { type }));
+      if (id !== session) return;
+      lastRepaired = repaired;
+      finish(blob);
     };
     recorder.start(1000);
     started = previous = performance.now();

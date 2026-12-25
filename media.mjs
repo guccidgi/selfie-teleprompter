@@ -1,3 +1,5 @@
+export { repairMp4 } from './mp4repair.mjs';
+
 // Plain booleans are preferences. Some browsers still reject audio constraints.
 const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false };
 const audioFields = [...Object.keys(audio), 'sampleRate', 'channelCount'];

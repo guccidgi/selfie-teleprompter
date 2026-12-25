@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import './mp4stats.test.mjs';
+import { recordingBytes, simulateRecording } from './mp4-fixture.mjs';
 import { createTracker, EYES, eyeScales } from '../beauty/landmarks.mjs';
 import { createDiagnostics } from '../beauty/diagnostics.mjs';
 import { readFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ const mime = {
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
   const type = mime[extname(path)];
-  if (type && /^\/(beauty-spike\.html|media\.mjs|apple-touch-icon\.png|(?:beauty|vendor\/mediapipe)\/[\w./-]+)$/.test(path)) {
+  if (type && /^\/(beauty-spike\.html|media\.mjs|mp4repair\.mjs|apple-touch-icon\.png|(?:beauty|vendor\/mediapipe)\/[\w./-]+)$/.test(path)) {
     try {
       const data = await readFile(new URL('..' + path, import.meta.url));
       return res.writeHead(200, { 'Content-Type': type }).end(data);
@@ -792,7 +793,7 @@ async function loopTests() {
   for (const key of ['測試頁版本','迴圈模式','rVFC 回呼數','繪製格數','推論次數','重複略過數','最後 mediaTime',
     'video.readyState','video.paused','videoWidth×videoHeight','推論 delegate','推論平均 (ms)','繪製平均 (ms)',
     '降頻倍率','fallback','WebGL context 遺失','最後錯誤','userAgent']) assert.ok(d[key], key);
-  assert.equal(d['測試頁版本'], 'beauty-spike v10');
+  assert.equal(d['測試頁版本'], 'beauty-spike v11');
   assert.equal(d['迴圈模式'], 'rVFC');
   assert.equal(d['最後 mediaTime'], '0');
   assert.equal(d['推論次數'], '0');
@@ -849,7 +850,7 @@ async function loopTests() {
     navigator.clipboard.writeText = async () => { throw new DOMException('Denied','NotAllowedError'); };
   });
   await silent.click('#copy-diagnostics');
-  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v10'}).waitFor();
+  await silent.locator('#diagnostic-text').filter({hasText:'beauty-spike v11'}).waitFor();
   await shot(silent,'manual-copy');
   await silent.context().close();
   console.log('通過 T2：啟動和途中斷訊皆切到 rAF，時間不動仍更新，剪貼簿失敗可手動複製',delay);
@@ -1617,6 +1618,31 @@ async function textureTest() {
   await page.context().close();
 }
 
+async function repairTests() {
+  const {page} = await open('trials');
+  await simulateRecording(page);
+  await start(page,false);
+  await page.tap('#long-trial');
+  const report = page.locator('#trial-report');
+  await report.filter({hasText:'L2. '}).waitFor();
+  const sections = (await report.innerText()).split(/\n\nL[12]\. /).slice(1);
+  assert.equal(sections.length,2);
+  for (const section of sections) {
+    assert.match(section,/影像 sample 數: 4/);
+    assert.match(section,/\n異常 duration 數: 1\n#2 @ 0\.033s/);
+    assert.match(section,/\n修補後異常 duration 數: 0（修補 1 筆）/);
+  }
+  await page.tap('#record');
+  await page.locator('#result').waitFor();
+  assert.equal(await page.getAttribute('#save','href'),await page.getAttribute('#playback','src'));
+  const bytes = await page.locator('#save').evaluate(async a => Array.from(new Uint8Array(await (await fetch(a.href)).arrayBuffer())));
+  assert.deepEqual(bytes,Array.from(recordingBytes(1)));
+  await page.tap('#share');
+  assert.deepEqual(await page.evaluate(async () => Array.from(new Uint8Array(await sharedFile.arrayBuffer()))),bytes);
+  await page.context().close();
+  console.log('通過：長錄保留原始數據並列修補後結果，一般測試錄影回放與匯出已修補');
+}
+
 async function recordingTrials({noManualFrame = false, long = false} = {}) {
   const { page } = await open('trials');
   await page.setViewportSize({width:402,height:noManualFrame || long ? 660 : 874});
@@ -1667,7 +1693,7 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
   assert.ok(await shortButton.isDisabled() && await longButton.isDisabled() && await page.isDisabled('#record'));
   await page.locator('#trial-report').filter({hasText:long ? /L2\. / : /G\. /}).waitFor({timeout:60000});
   const report = await page.innerText('#trial-report');
-  assert.ok(report.startsWith('beauty-spike v10 · '+await page.evaluate(() => navigator.userAgent)));
+  assert.ok(report.startsWith('beauty-spike v11 · '+await page.evaluate(() => navigator.userAgent)));
   for (const [key,value] of Object.entries(reportedAudio)) {
     assert.ok(report.split('\n')[0].includes(key+': '+value),key);
   }
@@ -1692,6 +1718,7 @@ async function recordingTrials({noManualFrame = false, long = false} = {}) {
         assert.match(section,/fragment 數: \d+/);
         assert.match(section,/平均 fps（實錄）: [\d.]+/);
         assert.match(section,/異常 duration 數: \d+/);
+        assert.match(section,/修補後異常 duration 數: \d+（修補 \d+ 筆）/);
         const total = Number(section.match(/影像 sample 數: (\d+)/)[1]);
         const bins = section.match(/每 10 秒一段的 sample 數: 0–2 秒 (\d+) · 區間外: (\d+)/);
         assert.ok(bins && Number(bins[1]) > 0,section);
@@ -1835,7 +1862,7 @@ async function cameraTest() {
     '左眼睜開程度','右眼睜開程度','自動對齊','要補的那隻眼','處理格數','平均 fps','最慢一格 (ms)',
     '推論平均 (ms)','繪製平均 (ms)','超過 40 ms 格數','超過 40 ms 比例','沒偵測到臉的格數',
     'blob.type','檔案大小 (bytes)','實際秒數','平均位元率 (Mbps)','回放尺寸']) assert.ok(fields[key], key);
-  assert.equal(fields['測試頁版本'],'beauty-spike v10');
+  assert.equal(fields['測試頁版本'],'beauty-spike v11');
   assert.match(fields['迴圈模式'], /^(rAF|rVFC)$/);
   assert.equal(fields['推論次數'],'0');
   assert.equal(fields['降頻倍率'],'1');
@@ -1876,6 +1903,7 @@ try {
   await inferenceTests();
   await microphoneTests();
   await cameraTest();
+  await repairTests();
   await recordingTrials();
   await recordingTrials({noManualFrame:true});
   await recordingTrials({long:true});

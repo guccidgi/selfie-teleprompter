@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { extname, resolve } from 'node:path';
+import { recordingBytes, simulateRecording } from './mp4-fixture.mjs';
 
 if (!process.env.PLAYWRIGHT_DIR) {
   console.error('請設定 PLAYWRIGHT_DIR，指向已安裝的 playwright 套件資料夾。');
@@ -22,7 +23,8 @@ const server = createServer(async (req, res) => {
   const mime = /^(beauty|vendor\/mediapipe)\/[\w./-]+$/.test(file) && !file.includes('..')
     ? { '.mjs':'text/javascript', '.js':'text/javascript', '.task':'application/octet-stream', '.wasm':'application/wasm' }[extname(file)]
     : { 'index.html': 'text/html; charset=utf-8', 'manifest.webmanifest': 'application/manifest+json',
-      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png', 'media.mjs':'text/javascript' }[file];
+      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png',
+      'media.mjs':'text/javascript', 'mp4repair.mjs':'text/javascript' }[file];
   if (mime) {
     try {
       const data = await readFile(new URL('../' + file, import.meta.url));
@@ -460,6 +462,37 @@ async function openBeauty(page) {
   await tab(page, '美顏').tap();
   assert.ok(await page.isVisible('#drawer #beauty-panel'));
   assert.ok(await page.isHidden('#dim'));
+}
+
+async function repairTests() {
+  for (const raw of [true,false]) {
+    const assets = [], page = await openPage('debug',assets);
+    await simulateRecording(page);
+    await camera(page);
+    if (!raw) {
+      await openBeauty(page);
+      await slide(page,37);
+      await page.locator('#beauty-view').waitFor();
+      await finishBeauty(page);
+    }
+    await recording(page,1,raw);
+    await page.tap('#rec');
+    await page.locator('#result').waitFor();
+    const link = page.locator('#save-download');
+    assert.equal(await link.getAttribute('href'),await page.getAttribute('#playback','src'));
+    const download = await link.evaluate(async a => Array.from(new Uint8Array(await (await fetch(a.href)).arrayBuffer())));
+    assert.deepEqual(download,Array.from(recordingBytes(1)));
+    await page.tap('#save-share');
+    assert.deepEqual(await page.evaluate(async () => Array.from(new Uint8Array(await sharedFile.arrayBuffer()))),download);
+    if (raw) assert.deepEqual(assets,[]);
+    else {
+      await page.tap('#retake');
+      await page.tap('#copy-diagnostics');
+      assert.match(await page.evaluate(() => log.clipboard),/最近一次錄影修補筆數: 1/);
+    }
+    await page.context().close();
+  }
+  console.log('通過：原始與美顏錄影的回放、下載、分享都使用修補後的 MP4，重拍仍可查修補筆數');
 }
 
 async function microphoneTests() {
@@ -1979,6 +2012,7 @@ try {
   await githubLimits();
   await homeProgress();
   await libraryHint();
+  await repairTests();
   await microphoneTests();
   await quickSpeedTests();
   await eyeMatchVisibility();

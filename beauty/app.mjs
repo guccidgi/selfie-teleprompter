@@ -2,7 +2,7 @@ import { createPreview, bindCompare, diagnosticText as lines } from './preview.m
 import { EYES, ema, inverseEye } from './landmarks.mjs';
 import { version } from './diagnostics.mjs';
 import { runTrials } from './recording-trials.mjs';
-import { recordingOptions } from '../media.mjs';
+import { recordingOptions, repairMp4 } from '../media.mjs';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -381,10 +381,12 @@ record.onclick = () => {
     let stopped;
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     recorder.onerror = fail;
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       if (!chunks.length) return fail();
       const type = chunks[0].type || recorder.mimeType || options.mimeType;
-      finish(new Blob(chunks,{ type }), ((stopped ?? performance.now()) - started) / 1000);
+      const current = recorder, elapsed = ((stopped ?? performance.now()) - started) / 1000;
+      const {blob} = await repairMp4(new Blob(chunks,{ type }));
+      if (current === recorder) finish(blob,elapsed);
     };
     recorder.start(1000);
     const started = performance.now();

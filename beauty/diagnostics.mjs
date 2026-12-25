@@ -1,7 +1,7 @@
 import { describe } from './detector.mjs';
 import { eyeScales } from './landmarks.mjs';
 
-export const version = 'beauty-spike v10';
+export const version = 'beauty-spike v11';
 
 export function createDiagnostics(video, settings = {}) {
   const created = performance.now();
