@@ -1154,43 +1154,16 @@ function readBeauty() {
   return next;
 }
 const beautyPanel = $('beauty-panel'), compare = $('compare'), slider = $('beauty-slider');
-const beautyParams = new URLSearchParams(location.search);
-const beautyDebug = beautyParams.get('debug') === '1';
+const beautyDebug = new URLSearchParams(location.search).get('debug') === '1';
 const levels = readBeauty() || { ...beautyDefaults };
-let matchUnlocked = read('showEyeMatch','') === '1';
-function setMatchUnlocked(enabled) {
-  matchUnlocked = enabled;
-  if (enabled) save('showEyeMatch','1');
-  else {
-    try { localStorage.removeItem('tp.showEyeMatch'); } catch { /* Storage is unavailable. */ }
-  }
-}
-const matchParam = beautyParams.get('eyematch');
-if (matchParam === '1' || matchParam === '0') setMatchUnlocked(matchParam === '1');
 const effects = { split:true, left:{size:0,open:0}, right:{size:0,open:0} };
 const effectButtons = {};
 let feature = 'smooth', beautyRun, beautyError = '', beautySnapshot;
-let matchTaps = [], matchNotice = '', matchNoticeTimer;
 for (const [key,name] of Object.entries(beautyNames)) {
   const button = effectButtons[key] = document.createElement('button');
   button.textContent = name;
   button.onclick = () => { feature = key; renderBeauty(); };
-  if (key !== 'match' || matchUnlocked || levels.match > 0) $('beauty-grid').append(button);
-}
-function countMatchTap(now) {
-  matchTaps = matchTaps.filter(time => now - time <= 2500);
-  matchTaps.push(now);
-  if (matchTaps.length < 5) return;
-  matchTaps.length = 0;
-  setMatchUnlocked(!matchUnlocked);
-  // Only an explicit lock can hide the button mid-session, never a slider change.
-  if (!matchUnlocked && !levels.match) {
-    effectButtons.match.remove();
-    if (feature === 'match') feature = 'smooth';
-  }
-  matchNotice = matchUnlocked ? '已開啟大小眼' : '已關閉大小眼';
-  clearTimeout(matchNoticeTimer);
-  matchNoticeTimer = setTimeout(() => { matchNotice = ''; beautyStatus(); }, 1600);
+  $('beauty-grid').append(button);
 }
 function syncEffects() {
   if (!levels.match || effects.side!==levels.side) {
@@ -1215,7 +1188,7 @@ function selectedStrength() {
 }
 function beautyStatus() {
   const locked = phase === 'recording' && !beautyPanel.hidden && !effects.compare;
-  const message = matchNotice || beautyError || (beautyRun?.loading ? '美顏載入中' : beautyRun?.missing ? '找不到臉，美顏暫停' : '');
+  const message = beautyError || (beautyRun?.loading ? '美顏載入中' : beautyRun?.missing ? '找不到臉，美顏暫停' : '');
   $('beauty-lock').hidden = !locked;
   $('beauty-message').textContent = message;
   $('beauty-status').hidden = !locked && !message;
@@ -1226,12 +1199,11 @@ function updateCalibrationLabel() {
   if (!caption.hidden) {
     const summary = beautyRun?.diagnostics?.eyeMatchLabel();
     caption.toggleAttribute('data-locked',!!summary);
-    caption.textContent = !effects.match ? '大小眼已關閉，調高數值即可啟用' :
+    caption.textContent = !effects.match ? '先選補左眼或補右眼，再調高強度' :
       summary || '左右以本人為準　另一隻眼不會動';
   }
 }
 function renderBeauty() {
-  if ((matchUnlocked || levels.match > 0) && !effectButtons.match.isConnected) $('beauty-grid').append(effectButtons.match);
   $('beauty-tab').classList.toggle('enabled', hasBeauty());
   $('rec').disabled = phase !== 'recording' && (phase !== 'ready' || !!beautyRun?.loading || !!beautyRun?.interrupted);
   compare.hidden = beautyPanel.hidden || !beautyRun || beautyRun.loading || beautyRun.interrupted;
@@ -1610,11 +1582,6 @@ function drawer(open) {
   $('prompt-panel').hidden = beauty;
   if (open && beauty && beautyPanel.hidden) beautySnapshot = { ...levels };
   beautyPanel.hidden = !open || !beauty;
-  if (beautyPanel.hidden) {
-    matchTaps.length = 0;
-    matchNotice = '';
-    clearTimeout(matchNoticeTimer);
-  }
   $('camera').classList.toggle('beauty-mode', !beautyPanel.hidden);
   $('beauty-cancel').hidden = $('beauty-done').hidden = beautyPanel.hidden;
   $(beautyPanel.hidden ? 'camera-notices' : 'beauty-messages').append($('eye-notice'), $('beauty-status'));
@@ -1622,10 +1589,7 @@ function drawer(open) {
   renderBeauty();
 }
 for (const tab of ['prompt','beauty']) {
-  $(tab + '-tab').onclick = event => {
-    // Never toggle mid-take. Keyboard and assistive activations have a click count of zero.
-    if (phase !== 'ready') matchTaps.length = 0;
-    else if (tab === 'beauty' && event.detail > 0) countMatchTap(event.timeStamp);
+  $(tab + '-tab').onclick = () => {
     settingsTab = tab;
     save('settingsTab', tab);
     drawer(true);
