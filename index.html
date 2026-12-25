@@ -837,18 +837,20 @@ const github = (() => {
     const {signal} = controller;
     report('同步中…');
     const key = read('githubToken','');
-    const base = 'https://api.github.com/repos/'+c.owner+'/'+c.repo+'/contents';
+    const base = 'https://api.github.com/repos/'+c.owner+'/'+c.repo;
     const folder = 'github:'+[c.owner,c.repo,...c.path].join('/')+'/';
-    async function get(name) {
-      const path = name ? [...c.path,name] : c.path;
-      const url = base + path.map(p=>'/'+encodeURIComponent(p)).join('') +
-        (c.ref ? '?ref='+encodeURIComponent(c.ref) : '');
-      const headers = {Accept:name ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'};
+    async function get(sha) {
+      // A cached file path can lag behind the listing. Fetch the exact version it names.
+      const url = sha
+        ? base+'/git/blobs/'+encodeURIComponent(sha)
+        : base+'/contents'+c.path.map(p=>'/'+encodeURIComponent(p)).join('') +
+          (c.ref ? '?ref='+encodeURIComponent(c.ref) : '');
+      const headers = {Accept:sha ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'};
       if (key) headers.Authorization = 'Bearer '+key;
       const response = await request(url,{headers,signal,referrerPolicy:'no-referrer',
         credentials:'omit',redirect:'error',cache:'no-store'});
       if (!response.ok) throw response.status;
-      return name ? response.text() : response.json();
+      return sha ? response.text() : response.json();
     }
     try {
       const list = await get();
@@ -863,7 +865,7 @@ const github = (() => {
       for (const {name,sha} of files) {
         const source = folder+name;
         if (scripts.some(s=>s.source===source && s.sha===sha)) continue;
-        const raw = await get(name);
+        const raw = await get(sha);
         if (signal.aborted) return;
         const text = cleanScript(raw);
         if (!text) { skipped++; continue; }

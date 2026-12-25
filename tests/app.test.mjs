@@ -1398,20 +1398,23 @@ async function editor(page, count, title, text) {
 }
 
 
-const githubRoot = 'https://api.github.com/repos/octo-demo/scripts/contents';
-const githubFile = (name,sha='abc',size=20) => ({type:'file',name,sha,size});
+const githubRepo = 'https://api.github.com/repos/octo-demo/scripts';
+const githubRoot = githubRepo+'/contents';
+const githubBlob = sha => githubRepo+'/git/blobs/'+sha;
+const githubFile = (name,sha,size=20) => ({type:'file',name,sha,size});
 async function githubPage() {
   const page = await openPage('github');
   const calls = [], messages = [];
-  const mock = { listing:[], raw:{}, calls, messages, page };
+  const mock = { listing:[], cachedContents:{}, blobs:{}, calls, messages, page };
   page.on('console', m => messages.push(m.text()));
   await page.route('https://api.github.com/**',async route => {
     const req = route.request(), headers = await req.allHeaders();
-    const name = decodeURIComponent(new URL(req.url()).pathname.split('/').at(-1));
+    const key = decodeURIComponent(new URL(req.url()).pathname.split('/').at(-1));
     const raw = headers.accept === 'application/vnd.github.raw+json';
     calls.push({url:req.url(),method:req.method(),headers});
     if (mock.pause) await mock.pause;
-    const data = raw ? mock.raw[name] : mock.listing;
+    const files = req.url().startsWith(githubRepo+'/git/blobs/') ? mock.blobs : mock.cachedContents;
+    const data = raw ? files[key] ?? 404 : mock.listing;
     if (data === 'offline') return route.abort('internetdisconnected');
     const options = {headers:{'access-control-allow-origin':'*'}};
     if (typeof data === 'number') return route.fulfill({...options,status:data,body:'ignored'});
@@ -1427,6 +1430,37 @@ async function githubPage() {
   return mock;
 }
 
+async function githubStaleContent() {
+  const mock = await githubPage();
+  const {page,calls,status,save} = mock;
+  const oldSha = '55555555', newSha = '66666666';
+  mock.listing = [githubFile('A.md',oldSha)];
+  mock.cachedContents['A.md'] = '舊稿 v5';
+  mock.blobs = {[oldSha]:'舊稿 v5',[newSha]:'新稿 v6'};
+  await save('octo-demo/scripts');
+  await status(/已同步 1 篇/);
+  const [first] = await libraryData(page);
+  assert.equal(first.sha,oldSha);
+  assert.equal(first.text,'舊稿 v5');
+
+  // The directory has advanced while the cached contents/A.md still serves v5.
+  mock.listing = [githubFile('A.md',newSha)];
+  await page.tap('#sync');
+  await status(/已同步 1 篇/);
+  const [updated] = await libraryData(page);
+  assert.equal(updated.id,first.id);
+  assert.equal(updated.sha,newSha);
+  assert.equal(updated.text,'新稿 v6','清單已是 v6，手機應存入「新稿 v6」，實際存入「'+updated.text+'」');
+  await editor(page,1,'A','新稿 v6');
+
+  await page.tap('#sync');
+  await status(/已同步 1 篇/);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubBlob(oldSha),githubRoot,githubBlob(newSha),githubRoot]);
+  assert.deepEqual(await libraryData(page),[updated]);
+  await page.context().close();
+  console.log('通過：單檔快取落後時仍依清單 SHA 取得新版，同版本不重抓');
+}
+
 async function githubForeground() {
   const mock = await githubPage();
   const {page,calls,status,save} = mock;
@@ -1434,14 +1468,14 @@ async function githubForeground() {
   await page.clock.setFixedTime(start);
   await save('octo-demo/scripts');
   await status(/已同步 0 篇/);
-  mock.listing = [githubFile('A.md')];
-  mock.raw['A.md'] = '甲';
+  mock.listing = [githubFile('A.md','a1')];
+  mock.blobs.a1 = '甲';
   await visibility(page,'hidden');
   await page.clock.setFixedTime(start+61000);
   assert.equal(calls.length,1);
   await visibility(page,'visible');
   await status(/已同步 1 篇/);
-  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot,githubRoot+'/A.md']);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot,githubBlob('a1')]);
   await visibility(page,'hidden');
   await page.clock.setFixedTime(start+120000);
   await visibility(page,'visible');
@@ -1463,16 +1497,16 @@ async function githubReadme() {
   const mock = await githubPage();
   const {page,calls,status,save} = mock;
   await page.fill('#script','手機草稿');
-  mock.listing = [githubFile('README.md'),githubFile('README-1.md')];
-  mock.raw = {'README.md':'說明','README-1.md':'稿子'};
+  mock.listing = [githubFile('README.md','a1'),githubFile('README-1.md','b1')];
+  mock.blobs = {a1:'說明',b1:'稿子'};
   await save('octo-demo/scripts');
   await status(/已同步 \d+ 篇/);
   assert.deepEqual(await cardTitles(page),['未命名稿','README-1']);
   assert.match(await page.textContent('#github-status'),/已同步 1 篇.*略過 1 個/);
-  mock.listing.push(githubFile('readme.TXT'),githubFile('ReadMe.Markdown'));
+  mock.listing.push(githubFile('readme.TXT','c1'),githubFile('ReadMe.Markdown','d1'));
   await page.tap('#sync');
   await status(/已同步 1 篇.*略過 3 個/);
-  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot+'/README-1.md',githubRoot]);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubBlob('b1'),githubRoot]);
   await page.context().close();
   console.log('通過：略過三種 README 檔、不分大小寫、保留名稱相近的稿子');
 }
@@ -1480,8 +1514,8 @@ async function githubReadme() {
 async function githubDrafts() {
   const mock = await githubPage();
   const {page,save,status} = mock;
-  mock.listing = [githubFile('B.md'),githubFile('A.md')];
-  mock.raw = {'A.md':'甲','B.md':'乙'};
+  mock.listing = [githubFile('B.md','b1'),githubFile('A.md','a1')];
+  mock.blobs = {a1:'甲',b1:'乙'};
   await save('octo-demo/scripts');
   await status(/已同步 2 篇/);
   assert.deepEqual(await cardTitles(page),['A','B']);
@@ -1495,8 +1529,8 @@ async function githubDrafts() {
   // A changed file alone must leave even a fresh, empty draft intact.
   await page.tap('#new');
   await page.fill('#title','');
-  mock.listing = [githubFile('A.md','edited')];
-  mock.raw['A.md'] = '甲二';
+  mock.listing = [githubFile('A.md','a2')];
+  mock.blobs.a2 = '甲二';
   await page.tap('#sync');
   await status(/已同步 1 篇/);
   assert.equal((await libraryData(page))[0].text,'甲二');
@@ -1506,8 +1540,8 @@ async function githubDrafts() {
   // the stale dialog must not delete a newly downloaded script instead.
   let release;
   mock.pause = new Promise(resolve=>release=resolve);
-  mock.listing.push(githubFile('C.md'));
-  mock.raw['C.md'] = '丙';
+  mock.listing.push(githubFile('C.md','c1'));
+  mock.blobs.c1 = '丙';
   await page.tap('#sync');
   await page.tap('#library .card:has([aria-current]) .delete');
   release();
@@ -1530,8 +1564,8 @@ async function githubDrafts() {
   await another.page.evaluate(data=>localStorage.setItem('tp.scripts',JSON.stringify(data)),
     [...protectedItems,{...blank,id:'empty'},{...blank,id:'empty-title',title:''}]);
   await another.page.reload();
-  another.listing = [githubFile('D.txt')];
-  another.raw['D.txt'] = '丁';
+  another.listing = [githubFile('D.txt','d1')];
+  another.blobs.d1 = '丁';
   await another.save('octo-demo/scripts');
   await another.status(/已同步 1 篇/);
   await editor(another.page,protectedItems.length+1,'未命名稿','手寫內容');
@@ -1613,8 +1647,8 @@ async function libraryHint() {
   await page.getByText('共 2 篇，左右滑動 ›',{exact:true}).waitFor({timeout:2000});
   await page.setViewportSize({width:402,height:660});
   await hint.waitFor({state:'hidden'});
-  mock.listing = [githubFile('C.md'),githubFile('D.md'),githubFile('E.md')];
-  mock.raw = {'C.md':'甲','D.md':'乙','E.md':'丙'};
+  mock.listing = [githubFile('C.md','c1'),githubFile('D.md','d1'),githubFile('E.md','e1')];
+  mock.blobs = {c1:'甲',d1:'乙',e1:'丙'};
   await save('octo-demo/scripts');
   await status(/已同步 3 篇/);
   await page.tap('#github-label');
@@ -1663,12 +1697,12 @@ async function githubPublic() {
     assert.ok(await page.isHidden('#sync'));
   }
   assert.equal(calls.length,0);
-  mock.listing = [githubFile('B.md'),githubFile('skip.png'),githubFile('big.txt','big',204801),
+  mock.listing = [githubFile('B.md','b1'),githubFile('skip.png','c1'),githubFile('big.txt','big',204801),
     {...githubFile('A.md','abc',204800),download_url:'https://example.invalid/A.md'}];
-  mock.raw = {'A.md':'# **A**\n【提示】\n- 〇','B.md':'---\nkey: B\n---\n> **B**'};
+  mock.blobs = {abc:'# **A**\n【提示】\n- 〇',b1:'---\nkey: B\n---\n> **B**'};
   await save('octo-demo/scripts');
   await status(/已同步 2 篇.*略過 2/);
-  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubRoot+'/A.md',githubRoot+'/B.md']);
+  assert.deepEqual(calls.map(c=>c.url),[githubRoot,githubBlob('abc'),githubBlob('b1')]);
   assert.deepEqual(calls.map(c=>c.headers.accept),
     ['application/vnd.github+json','application/vnd.github.raw+json','application/vnd.github.raw+json']);
   for (const {headers,method} of calls) {
@@ -1709,7 +1743,7 @@ async function githubPublic() {
   await page.reload();
   assert.equal(calls.length,4);
   mock.listing = [githubFile('A.md','changed')];
-  mock.raw['A.md'] = '## 第二版';
+  mock.blobs.changed = '## 第二版';
   await page.tap('#sync');
   await status(/已同步 1 篇/);
   const updated = await libraryData(page);
@@ -1730,16 +1764,18 @@ async function githubPrivate() {
   await page.locator('#notice').filter({hasText:'已匯入'}).waitFor();
   await editor(page,2,'草稿 1','手動匯入');
   const [,manual] = await libraryData(page);
-  mock.listing = [githubFile('草稿 1.markdown')];
-  mock.raw = {'草稿 1.markdown':'**更新**'};
-  const folder = githubRoot + '/' + encodeURIComponent('資料夾');
-  await save('https://github.com/octo-demo/scripts/tree/try-2/'+encodeURIComponent('資料夾'),token);
+  mock.listing = [githubFile('草稿 1.markdown','a1')];
+  mock.blobs.a1 = '**更新**';
+  const folder = githubRoot + '/drafts/' + encodeURIComponent('資料夾');
+  await save('https://github.com/octo-demo/scripts/tree/try-2/drafts/'+encodeURIComponent('資料夾'),token);
   await status(/已同步 1 篇/);
   await editor(page,2,'草稿 1','更新');
   const [,claimed] = await libraryData(page);
   assert.equal(claimed.id,manual.id);
-  assert.equal(claimed.source,'github:octo-demo/scripts/資料夾/草稿 1.markdown');
-  assert.deepEqual(calls.map(c=>c.url),[folder+'?ref=try-2',folder+'/'+encodeURIComponent('草稿 1.markdown')+'?ref=try-2']);
+  assert.equal(claimed.source,'github:octo-demo/scripts/drafts/資料夾/草稿 1.markdown');
+  assert.deepEqual(calls.map(c=>c.url),[folder+'?ref=try-2',githubBlob('a1')]);
+  assert.equal(calls[1].headers.accept,'application/vnd.github.raw+json');
+  assert.equal(calls[1].headers.authorization,'Bearer '+token);
   assert.equal(await page.inputValue('#github-token'),'');
   const config = await page.evaluate(()=>JSON.parse(localStorage.getItem('tp.github')));
   assert.equal(config.ref,'try-2');
@@ -1802,10 +1838,11 @@ async function githubPrivate() {
     await status(message);
     assert.deepEqual(await libraryData(page),before);
   }
-  mock.listing = [githubFile('草稿 1.markdown','update'),githubFile('草稿 2.md')];
-  mock.raw = {'草稿 1.markdown':'不該寫入','草稿 2.md':404};
+  mock.listing = [githubFile('草稿 1.markdown','a2'),githubFile('草稿 2.md','b1')];
+  mock.blobs = {a2:'不該寫入',b1:404};
   await page.tap('#sync');
   await status('找不到這個 repo 或資料夾；私人 repo 需要金鑰');
+  assert.deepEqual(calls.slice(-2).map(c=>c.url),[githubBlob('a2'),githubBlob('b1')]);
   assert.deepEqual(await libraryData(page),before);
   await editor(page,2,'草稿 1','更新');
   await noLeaks();
@@ -1830,20 +1867,20 @@ async function githubPrivate() {
 async function githubLimits() {
   const mock = await githubPage();
   const {page,calls,status,save} = mock;
-  mock.listing = [{type:'dir',name:'sub.md'},githubFile('000.txt'),
-    ...Array.from({length:100},(_,i)=>githubFile(String(100-i).padStart(3,'0')+'.MD'))];
-  for (const {name} of mock.listing) mock.raw[name] = name==='000.txt' ? '---\n***' : '〇';
+  mock.listing = [{type:'dir',name:'sub.md'},githubFile('000.txt','000'),
+    ...Array.from({length:100},(_,i)=>githubFile(String(100-i).padStart(3,'0')+'.MD',String(100-i)))];
+  for (const {name,sha} of mock.listing) if (sha) mock.blobs[sha] = name==='000.txt' ? '---\n***' : '〇';
   await save('octo-demo/scripts/folder');
   await status(/已同步 99 篇.*略過 3/);
   assert.equal(calls[0].url,githubRoot+'/folder');
   assert.equal(calls.length,101);
-  assert.equal(calls.at(-1).url,githubRoot+'/folder/099.MD');
+  assert.equal(calls.at(-1).url,githubBlob('99'));
   const before = await libraryData(page);
   assert.equal(before.length,99);
   assert.equal(before[0].title,'001');
   assert.equal(before.at(-1).title,'099');
-  mock.listing = [githubFile('first.md'),githubFile('second.md')];
-  mock.raw = {'first.md':'甲','second.md':'乙'};
+  mock.listing = [githubFile('first.md','a1'),githubFile('second.md','b1')];
+  mock.blobs = {a1:'甲',b1:'乙'};
   let release;
   mock.pause = new Promise(resolve=>release=resolve);
   const request = page.waitForRequest(githubRoot);
@@ -2003,6 +2040,7 @@ try {
   await once(server, 'listening');
   origin = 'http://localhost:' + server.address().port;
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--enable-unsafe-swiftshader'] });
+  await githubStaleContent();
   await githubPublic();
   await githubRow();
   await githubForeground();
