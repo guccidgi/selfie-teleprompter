@@ -65,8 +65,16 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
   color: var(--mint); font-size: 16px;
 }
 #brand-intro a {
-  display: flex; justify-content: flex-start; padding: 0; background: transparent;
-  font-size: 14px; color: #d3dadd; text-decoration: underline; text-underline-offset: 4px;
+  display: flex; justify-content: flex-start; gap: 12px; margin-top: 12px; padding: 10px 14px;
+  background: #191e24; border: 1px solid #30383f; color: #fafafa; font-size: 15px; line-height: 1.45;
+}
+#brand-intro a + a { margin-top: 8px }
+#brand-intro svg { flex: none; width: 38px; height: auto; stroke: none }
+#brand-intro img { flex: none; border-radius: 9px }
+#brand-intro small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted) }
+#brand-intro a::after {
+  content: ''; flex: none; margin-left: auto; width: 7px; height: 7px;
+  border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg);
 }
 #copy-log { padding: 0; font-size: 14px; background: transparent; color: var(--mint) }
 #copy-log small { font-size: 12px; font-weight: 400; color: var(--muted) }
@@ -395,7 +403,17 @@ dialog button { flex: 1 }
     <p>忙著服務客戶，YouTube 長片還是每天上架。</p>
     <p>選題、查資料、寫稿、審稿，交給 AI Agent 跑完，你只做判斷。</p>
     <p>這個提詞機，是其中「開拍」那一步。</p>
-    <a href="https://www.guccidgi.com/join-ai-skool-prompter" target="_blank" rel="noopener noreferrer">完整做法在《AI 效率革命聯盟》→</a>
+    <a href="https://www.youtube.com/@GuccixAI" target="_blank" rel="noopener noreferrer">
+      <svg viewBox="0 0 28 20" aria-hidden="true">
+        <path fill="#FF0000" d="M27.42 3.12A3.51 3.51 0 0 0 24.95.65C22.76.06 14 .06 14 .06S5.24.06 3.05.65A3.51 3.51 0 0 0 .58 3.12C0 5.31 0 10 0 10s0 4.69.58 6.88a3.51 3.51 0 0 0 2.47 2.47c2.19.59 10.95.59 10.95.59s8.76 0 10.95-.59a3.51 3.51 0 0 0 2.47-2.47C28 14.69 28 10 28 10s0-4.69-.58-6.88Z"/>
+        <path fill="#fff" d="M11.2 5.8 18.48 10l-7.28 4.2Z"/>
+      </svg>
+      <span>看我怎麼用 AI 做內容<small>YouTube｜Gucci x AI</small></span>
+    </a>
+    <a href="https://www.guccidgi.com/join-ai-skool-prompter" target="_blank" rel="noopener noreferrer">
+      <img src="./community-logo.png" alt="AI 效率革命聯盟標誌" width="38" height="38">
+      <span>完整做法在《AI 效率革命聯盟》<small>一人事業的工作流實戰</small></span>
+    </a>
   </footer>
 </main>
 <template id="card">

@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
   const mime = /^(beauty|vendor\/mediapipe)\/[\w./-]+$/.test(file) && !file.includes('..')
     ? { '.mjs':'text/javascript', '.js':'text/javascript', '.task':'application/octet-stream', '.wasm':'application/wasm' }[extname(file)]
     : { 'index.html': 'text/html; charset=utf-8', 'manifest.webmanifest': 'application/manifest+json',
-      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png',
+      'apple-touch-icon.png': 'image/png', 'icon-512.png': 'image/png', 'community-logo.png': 'image/png',
       'media.mjs':'text/javascript', 'mp4repair.mjs':'text/javascript' }[file];
   if (mime) {
     try {
@@ -717,21 +717,47 @@ async function homeProgress() {
   console.log('通過：標題列、編輯區下方的複製按鈕、單行說明與拍攝進度格式');
 }
 
+async function brandLinks(page, intro, go) {
+  const links = intro.locator('a');
+  assert.equal(await links.count(), 2, '首頁介紹應有 YouTube 和社群兩列連結');
+  const expected = [
+    ['https://www.youtube.com/@GuccixAI', '看我怎麼用 AI 做內容', 'YouTube｜Gucci x AI'],
+    ['https://www.guccidgi.com/join-ai-skool-prompter', '完整做法在《AI 效率革命聯盟》', '一人事業的工作流實戰'],
+  ];
+  const rows = [];
+  for (const [i,[href,title,subtitle]] of expected.entries()) {
+    const link = links.nth(i);
+    assert.equal(await link.getAttribute('href'), href);
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(await link.getAttribute('ping'), null);
+    assert.deepEqual((await link.innerText()).split('\n'), [title,subtitle]);
+    const row = await link.boundingBox();
+    assert.ok(row.height >= 48 && row.width === go.width);
+    assert.ok(row.x >= 0 && row.x + row.width <= page.viewportSize().width);
+    assert.ok(await link.evaluate(el => el.scrollWidth <= el.clientWidth));
+    rows.push(row);
+  }
+  assert.equal(rows[0].height, rows[1].height);
+  assert.ok(rows[0].y + rows[0].height <= rows[1].y);
+  assert.equal(await links.first().locator('svg').count(), 1);
+  const logo = links.last().locator('img');
+  assert.equal(await logo.getAttribute('src'), './community-logo.png');
+  assert.ok(await logo.getAttribute('alt'));
+  assert.ok(await logo.evaluate(img => img.complete && img.naturalWidth > 0 &&
+    img.hasAttribute('width') && img.hasAttribute('height') &&
+    img.width === img.height && img.width >= 36 && img.width <= 40));
+}
+
 async function homeIntro(page) {
   const { height } = page.viewportSize();
   const intro = page.locator('#home #brand-intro');
-  assert.deepEqual(await intro.locator('> *').allTextContents(), [
+  assert.deepEqual(await intro.locator('h2, p').allTextContents(), [
     'AI 一人事業 OS',
     '忙著服務客戶，YouTube 長片還是每天上架。',
     '選題、查資料、寫稿、審稿，交給 AI Agent 跑完，你只做判斷。',
     '這個提詞機，是其中「開拍」那一步。',
-    '完整做法在《AI 效率革命聯盟》→',
   ]);
-  const link = intro.locator('a');
-  assert.equal(await link.getAttribute('href'), 'https://www.guccidgi.com/join-ai-skool-prompter');
-  assert.equal(await link.getAttribute('target'), '_blank');
-  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
-  assert.equal(await link.getAttribute('ping'), null);
   assert.equal(await page.locator('link[rel~=preconnect], link[rel~=prefetch], link[rel~=dns-prefetch]').count(), 0);
   const go = await page.locator('#go').boundingBox();
   assert.equal(await page.locator('#home').evaluate(el => el.scrollTop), 0);
@@ -740,13 +766,12 @@ async function homeIntro(page) {
   await page.mouse.move(go.x + go.width/2, go.y + go.height/2);
   await page.mouse.wheel(0,height);
   await page.waitForFunction(() => document.querySelector('#brand-intro').getBoundingClientRect().bottom <= innerHeight + 1);
+  await brandLinks(page, intro, go);
   await layoutCheck(page, '#go, #brand-intro > *');
   assert.ok(await intro.locator('p').evaluateAll(lines => lines.every(p =>
     p.clientHeight <= Math.ceil(parseFloat(getComputedStyle(p).lineHeight)) && p.scrollWidth <= p.clientWidth)));
-  const row = await link.boundingBox();
-  assert.ok(row.height >= 44 && row.width === go.width);
-  assert.deepEqual(external, [], '首頁不應預先連線到 guccidgi.com 或其他外站');
-  console.log('通過：首頁介紹、連結、首屏按鈕與捲動',height);
+  assert.deepEqual(external, [], '首頁不應預先連線到 YouTube、社群或其他外站');
+  console.log('通過：首頁介紹、YouTube 與社群兩列連結、首屏按鈕與捲動',height);
 }
 
 async function rawPathTests(mode, height) {
