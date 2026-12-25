@@ -894,6 +894,99 @@ async function beautyRecording(height, effect = '美膚') {
   console.log('通過：美顏預覽、錄影、提詞、路徑鎖定、回放與記錄', effect, height);
 }
 
+async function eyeMatchTapToggle() {
+  const assets = [], page = await openPage('beauty',assets);
+  await page.setViewportSize({width:402,height:660});
+  const beauty = page.locator('#beauty-tab');
+  const grid = page.locator('#beauty-grid button');
+  const flag = () => page.evaluate(() => localStorage.getItem('tp.showEyeMatch'));
+  const tap = async n => { for (let i=0; i<n; i++) await beauty.tap(); };
+  const seven = features.slice(0,7);
+  const status = page.locator('#beauty-status');
+  await camera(page);
+  await page.tap('#settings');
+  assert.deepEqual(await grid.allTextContents(),seven);
+  await tap(1);
+  assert.ok(await page.isVisible('#beauty-panel'));
+  await tap(3);
+  assert.equal(await flag(),null);
+  assert.deepEqual(await grid.allTextContents(),seven);
+  assert.ok(await status.isHidden());
+  await tap(1);
+  assert.equal(await flag(),'1','第五次點擊應立即解鎖大小眼');
+  assert.equal(await status.innerText(),'已開啟大小眼');
+  await checkBeautyMode(page);
+
+  await page.reload();
+  await camera(page);
+  await page.tap('#settings');
+  assert.equal(await flag(),'1');
+  assert.deepEqual(await grid.allTextContents(),features);
+  await choice(page,'大小眼').tap();
+  await tap(5);
+  assert.equal(await flag(),null);
+  assert.equal(await status.innerText(),'已關閉大小眼');
+  assert.deepEqual(await grid.allTextContents(),seven);
+  assert.equal(await page.innerText('#beauty-grid [aria-pressed=true]'),'美膚');
+  for (const id of ['beauty-scope','beauty-caption','eye-notice','recalibrate']) {
+    assert.ok(await page.isHidden('#'+id),id);
+  }
+  await checkBeautyMode(page,false,seven);
+  assert.deepEqual(assets,[],'單純解鎖不應載入美顏模組');
+
+  await tab(page,'提詞').tap();
+  for (const key of ['Enter','Space']) {
+    for (let i=0; i<5; i++) await beauty.press(key);
+    assert.ok(await page.isVisible('#beauty-panel'));
+    assert.equal(await flag(),null);
+  }
+  await tap(4);
+  await page.waitForTimeout(2600);
+  await tap(1);
+  assert.equal(await flag(),null,'超過 2.5 秒的點擊不能累計');
+  assert.ok(await status.isHidden());
+  await tap(4);
+  assert.equal(await flag(),'1');
+  await setEffect(page,'大小眼',45);
+  await page.locator('#beauty-view').waitFor();
+  // Send one burst without waiting for a new layout check between GPU frames.
+  await beauty.click({clickCount:5});
+  assert.equal(await flag(),null);
+  assert.equal(await status.innerText(),'已關閉大小眼');
+  assert.ok(await choice(page,'大小眼').isVisible());
+  assert.equal(await sliderValue(page),'45');
+  assert.equal((await beautyValues(page)).match,45);
+  await slide(page,0);
+  assert.ok(await choice(page,'大小眼').isVisible());
+  await page.reload();
+  assert.deepEqual(await grid.allTextContents(),seven);
+  await page.context().close();
+  console.log('通過：美顏五連點即時開關大小眼、重載記憶、逾時、鍵盤、零強度退回美膚與保留已啟用項目');
+}
+
+async function eyeMatchWhileFilming() {
+  const page = await openPage('raw');
+  await camera(page);
+  await page.tap('#rec');
+  // The real drawer is hidden. Send pointer clicks directly to exercise the phase guard.
+  for (const state of ['倒數','錄影']) {
+    if (state==='倒數') assert.ok(await page.isVisible('#countdown'));
+    else await page.waitForFunction(() => log.recorder?.state === 'recording');
+    await page.locator('#beauty-tab').evaluate(button => {
+      for (let i=0; i<5; i++) button.dispatchEvent(new PointerEvent('click',{detail:1,pointerType:'touch',bubbles:true}));
+    });
+    assert.equal(await page.evaluate(() => localStorage.getItem('tp.showEyeMatch')),null,state);
+    assert.deepEqual(await page.locator('#beauty-grid button').allTextContents(),features.slice(0,7),state);
+    // Synthetic clicks open the drawer as any tab click does. Close it so the take can finish.
+    await page.evaluate(() => drawer(false));
+  }
+  await page.waitForFunction(() => document.querySelector('#elapsed').textContent === '00:01');
+  await page.tap('#rec');
+  await page.locator('#result').waitFor();
+  await page.context().close();
+  console.log('通過：倒數和錄影中五連點不會切換大小眼');
+}
+
 async function eyeMatchVisibility() {
   const assets = [], page = await openPage('beauty',assets);
   const base = page.url();
@@ -2078,6 +2171,8 @@ try {
   await repairTests();
   await microphoneTests();
   await quickSpeedTests();
+  await eyeMatchTapToggle();
+  await eyeMatchWhileFilming();
   await eyeMatchVisibility();
   for (const height of [660,874]) {
     await cameraHints(height);
